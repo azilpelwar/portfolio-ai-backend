@@ -1,0 +1,313 @@
+useDotenv: true
+service: portfolio-ai-backend
+
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  region: ${opt:region, 'us-east-1'}
+  stage: ${opt:stage, 'dev'}
+  memorySize: 512
+  timeout: 30
+  
+  # Centralized logging configuration for Lambda functions
+  logRetentionInDays: 14
+  
+  # Tags for all resources - use this to filter logs in CloudWatch
+  tags:
+    Application: portfolio-ai-backend
+    Stage: ${self:provider.stage}
+    ManagedBy: serverless
+
+  environment:
+    STAGE: ${self:provider.stage}
+    REGION: ${self:provider.region}
+    # PostgreSQL Database Connection
+    DB_HOST: ${env:DB_HOST}
+    DB_PORT: ${env:DB_PORT, '5432'}
+    DB_NAME: ${env:DB_NAME, 'portfolio_ai'}
+    DB_USER: ${env:DB_USER}
+    DB_PASSWORD: ${env:DB_PASSWORD}
+    DB_SSL: ${env:DB_SSL, 'true'}
+    DB_POOL_MAX: ${env:DB_POOL_MAX, '20'}
+    DB_POOL_MIN: ${env:DB_POOL_MIN, '2'}
+    DB_IDLE_TIMEOUT: ${env:DB_IDLE_TIMEOUT, '30000'}
+    DB_CONNECTION_TIMEOUT: ${env:DB_CONNECTION_TIMEOUT, '10000'}
+
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - bedrock:InvokeModel
+          Resource: '*'
+        - Effect: Allow
+          Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+          Resource: '*'
+
+functions:
+  # Clerk JWT Authorizer
+  clerkAuthorizer:
+    handler: src/functions/authorizer/index.handler
+    environment:
+      CLERK_JWT_PUBLIC_KEY: ${env:CLERK_JWT_PUBLIC_KEY}
+      CLERK_FRONTEND_API: ${env:CLERK_FRONTEND_API}
+
+  portfolioAnalyzer:
+    handler: src/functions/portfolio-analyzer/index.handler
+    events:
+      - http:
+          path: /analyze
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: portfolio-analyzer
+
+  dataFetcher:
+    handler: src/functions/data-fetcher/index.handler
+    events:
+      - http:
+          path: /data-fetch
+          method: post
+          cors: true
+    environment:
+      FUNCTION_NAME: data-fetcher
+
+  currencyConverter:
+    handler: src/functions/currency-converter/index.handler
+    events:
+      - http:
+          path: /currency-convert
+          method: post
+          cors: true
+
+  portfolioApi:
+    handler: src/functions/portfolio-api/index.handler
+    events:
+      - http:
+          path: /portfolio
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /portfolio
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /portfolio/{symbol}
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /portfolio/{symbol}
+          method: put
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /portfolio/{symbol}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: portfolio-api
+
+  brokerIntegration:
+    handler: src/functions/broker-integration/index.handler
+    timeout: 30
+    events:
+      - http:
+          path: /broker/kite/auth
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /auth/kite/callback
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /auth/questrade/callback
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /auth/wealthsimple/callback
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /broker/status
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /broker/kite/holdings
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /broker/kite/disconnect
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: broker-integration
+      KITE_API_KEY: ${env:KITE_API_KEY, ''}
+      KITE_API_SECRET: ${env:KITE_API_SECRET, ''}
+      KITE_REDIRECT_URL: ${env:KITE_REDIRECT_URL, ''}
+      TOKEN_ENCRYPTION_KEY: ${env:TOKEN_ENCRYPTION_KEY, ''}
+
+  # Clerk Webhook Handler for User Sync
+  # NOTE: This is the ONLY way users should be created/updated/deleted
+  # User lifecycle: Clerk → Webhook → PostgreSQL
+  userSync:
+    handler: src/functions/user-sync/index.handler
+    events:
+      - http:
+          path: /webhooks/clerk
+          method: post
+          # No authorizer - webhook verified via signature
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Svix-Id
+              - Svix-Timestamp
+              - Svix-Signature
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: user-sync
+      CLERK_WEBHOOK_SECRET: ${env:CLERK_WEBHOOK_SECRET, ''}
+      CLERK_SECRET_KEY: ${env:CLERK_SECRET_KEY, ''}
+
+
+plugins:
+  - serverless-offline
+
+custom:
+  serverless-offline:
+    httpPort: 3000
+    lambdaPort: 3002
