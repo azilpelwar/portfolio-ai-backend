@@ -98,6 +98,66 @@ async function deleteUser(userId) {
 }
 
 /**
+ * Delete user and all related records (explicit cascade)
+ * This provides better control and logging than relying on database CASCADE
+ * @param {string} userId - User ID
+ * @returns {Promise<Object>} - Deletion summary
+ */
+async function deleteUserWithRelatedRecords(userId) {
+    console.log(`Starting deletion of user and related records for: ${userId}`);
+    
+    const deletionSummary = {
+        userId,
+        deletedRecords: {
+            sessions: 0,
+            brokerConnections: 0,
+            holdings: 0,
+            portfolios: 0,
+            user: false
+        }
+    };
+    
+    try {
+        // 1. Delete user sessions
+        const sessionsQuery = 'DELETE FROM user_sessions WHERE user_id = $1';
+        const sessionsResult = await db.query(sessionsQuery, [userId]);
+        deletionSummary.deletedRecords.sessions = sessionsResult.rowCount;
+        console.log(`Deleted ${sessionsResult.rowCount} sessions`);
+        
+        // 2. Delete broker connections
+        const brokersQuery = 'DELETE FROM broker_connections WHERE user_id = $1';
+        const brokersResult = await db.query(brokersQuery, [userId]);
+        deletionSummary.deletedRecords.brokerConnections = brokersResult.rowCount;
+        console.log(`Deleted ${brokersResult.rowCount} broker connections`);
+        
+        // 3. Delete holdings (must be before portfolios due to FK constraint)
+        const holdingsQuery = 'DELETE FROM holdings WHERE user_id = $1';
+        const holdingsResult = await db.query(holdingsQuery, [userId]);
+        deletionSummary.deletedRecords.holdings = holdingsResult.rowCount;
+        console.log(`Deleted ${holdingsResult.rowCount} holdings`);
+        
+        // 4. Delete portfolios
+        const portfoliosQuery = 'DELETE FROM portfolios WHERE user_id = $1';
+        const portfoliosResult = await db.query(portfoliosQuery, [userId]);
+        deletionSummary.deletedRecords.portfolios = portfoliosResult.rowCount;
+        console.log(`Deleted ${portfoliosResult.rowCount} portfolios`);
+        
+        // 5. Finally, delete the user
+        const userQuery = 'DELETE FROM users WHERE user_id = $1 RETURNING *';
+        const userResult = await db.queryOne(userQuery, [userId]);
+        deletionSummary.deletedRecords.user = userResult !== null;
+        console.log(`Deleted user: ${deletionSummary.deletedRecords.user}`);
+        
+        console.log('User deletion completed successfully:', deletionSummary);
+        return deletionSummary;
+        
+    } catch (error) {
+        console.error('Error during user deletion:', error);
+        throw error;
+    }
+}
+
+/**
  * Get or create user (upsert)
  * @param {Object} userData - User data
  * @returns {Promise<Object>} - User object
@@ -168,6 +228,7 @@ module.exports = {
     getUserByEmail,
     updateUser,
     deleteUser,
+    deleteUserWithRelatedRecords,
     getOrCreateUser,
     userExists,
     listUsers,

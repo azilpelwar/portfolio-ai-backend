@@ -251,6 +251,12 @@ async function handleUserDeleted(userData) {
             return;
         }
         
+        console.log('User found in database:', {
+            userId: existingUser.user_id,
+            email: existingUser.email,
+            name: `${existingUser.first_name} ${existingUser.last_name}`
+        });
+        
         // TODO: Implement soft delete instead of hard delete
         // Reasons:
         // 1. Preserve audit trail and historical data
@@ -264,10 +270,16 @@ async function handleUserDeleted(userData) {
         // - Update queries to filter WHERE deleted_at IS NULL
         // - Create cleanup job to permanently delete after retention period
         
-        // Delete user (cascades to portfolios, holdings, etc.)
-        await usersModel.deleteUser(userData.id);
+        // Delete user and all related records explicitly
+        // This deletes records from:
+        // - user_sessions (session tokens)
+        // - broker_connections (broker integrations)
+        // - holdings (portfolio holdings)
+        // - portfolios (user portfolios)
+        // - users (main user record)
+        const deletionSummary = await usersModel.deleteUserWithRelatedRecords(userData.id);
         
-        console.log('User deleted successfully:', userData.id);
+        console.log('User and related records deleted successfully:', deletionSummary);
         
     } catch (error) {
         console.error('Error deleting user:', error);

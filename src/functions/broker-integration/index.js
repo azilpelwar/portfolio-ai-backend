@@ -27,8 +27,24 @@ const RATE_LIMIT_DELAY = 100; // 100ms between requests
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 2000; // 2 seconds between retries
 
-// Encryption key for storing tokens
-const ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY || crypto.randomBytes(32);
+// Encryption key for storing tokens (must be 32 bytes for AES-256)
+if (!process.env.TOKEN_ENCRYPTION_KEY) {
+    throw new Error(
+        'TOKEN_ENCRYPTION_KEY environment variable is required. ' +
+        'Generate one with: openssl rand -hex 32'
+    );
+}
+
+const ENCRYPTION_KEY = Buffer.from(process.env.TOKEN_ENCRYPTION_KEY, 'hex');
+
+// Validate key length
+if (ENCRYPTION_KEY.length !== 32) {
+    throw new Error(
+        `TOKEN_ENCRYPTION_KEY must be exactly 32 bytes (64 hex characters). ` +
+        `Current length: ${ENCRYPTION_KEY.length} bytes. ` +
+        `Generate a valid key with: openssl rand -hex 32`
+    );
+}
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -80,7 +96,7 @@ function extractUserId(event) {
  */
 function encrypt(text) {
     const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+    const cipher = crypto.createCipheriv('aes-256-cbc', ENCRYPTION_KEY, iv);
     let encrypted = cipher.update(text, 'utf8', 'hex');
     encrypted += cipher.final('hex');
     return iv.toString('hex') + ':' + encrypted;
@@ -93,7 +109,7 @@ function decrypt(encryptedData) {
     const textParts = encryptedData.split(':');
     const iv = Buffer.from(textParts.shift(), 'hex');
     const encryptedText = textParts.join(':');
-    const decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY), iv);
+    const decipher = crypto.createDecipheriv('aes-256-cbc', ENCRYPTION_KEY, iv);
     let decrypted = decipher.update(encryptedText, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
     return decrypted;
@@ -348,26 +364,25 @@ async function handleKiteSpecificCallback(event) {
 
         const { request_token, state } = value;
         
-        // Extract user ID from state or headers
-        let userId;
-        if (state && state.trim() !== '') {
+        // Extract user ID from JWT (via authorizer context)
+        let userId = extractUserId(event);
+        
+        // If extraction fails, try state parameter as fallback
+        if (!userId && state && state.trim() !== '') {
             try {
                 const stateData = validateState(state);
                 userId = stateData.userId;
             } catch (stateError) {
-                console.warn('State validation failed, trying header fallback:', stateError.message);
+                console.warn('State validation failed:', stateError.message);
             }
         }
         
-        // Fallback to header
+        // Final check
         if (!userId) {
-            userId = event.headers['X-User-ID'] || event.headers['x-user-id'];
-            if (!userId) {
-                return createResponse(400, {
-                    error: 'User identification required',
-                    details: 'User ID must be provided in X-User-ID header or valid state parameter'
-                });
-            }
+            return createResponse(400, {
+                error: 'User identification required',
+                details: 'Valid JWT token or state parameter must be provided'
+            });
         }
         
         return await handleKiteCallback(userId, request_token, state);
