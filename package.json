@@ -14,13 +14,12 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.478.0",
-    "@aws-sdk/client-dynamodb": "^3.478.0",
-    "@aws-sdk/lib-dynamodb": "^3.478.0",
     "@clerk/backend": "^1.0.0",
     "axios": "^1.6.2",
     "joi": "^17.11.0",
     "jsonwebtoken": "^9.0.2",
     "pg": "^8.11.0",
+    "plaid": "^39.1.0",
     "svix": "^1.15.0",
     "uuid": "^9.0.1"
   },

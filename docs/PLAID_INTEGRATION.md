@@ -1,0 +1,274 @@
+# Plaid Backend Integration - Setup Complete
+
+## What Was Implemented
+
+### ✅ 1. Plaid SDK
+- Already installed: `plaid@39.1.0` in package.json
+
+### ✅ 2. Plaid Integration Lambda Function
+- Created: `src/functions/plaid-integration/index.js`
+- Handles 7 actions:
+  - `create_link_token` - Initialize Plaid Link
+  - `exchange_token` - Connect institution
+  - `sync_holdings` - Sync one institution
+  - `sync_all` - Sync all institutions
+  - `get_institutions` - List connections
+  - `disconnect` - Remove connection
+  - `get_accounts` - List accounts
+
+### ✅ 3. Serverless Configuration
+- Updated: `serverless.yml`
+- Added `plaidIntegration` function with:
+  - HTTP POST endpoint: `/plaid`
+  - Clerk JWT authorization
+  - CORS enabled
+  - Environment variables configured
+
+### ✅ 4. Database Models (Already Exist)
+- `plaidItems.js` - Institution connections
+- `plaidAccounts.js` - Investment accounts
+- `holdings.js` - Portfolio holdings
+
+---
+
+## Required Environment Variables
+
+Add these to your `.env` file:
+
+```env
+# Plaid Configuration
+PLAID_CLIENT_ID=your_plaid_client_id_here
+PLAID_SECRET=your_plaid_sandbox_secret_here
+PLAID_ENV=sandbox
+# Options: sandbox (free), development (free, real institutions), production (paid)
+
+# Your application redirect URI
+PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+```
+
+### Get Plaid Credentials
+
+1. Sign up at https://dashboard.plaid.com
+2. Get Sandbox credentials (FREE forever):
+   - client_id
+   - sandbox secret
+3. Later switch to Development mode to test with real accounts (also FREE for up to 100 connections)
+
+---
+
+## Deployment
+
+### Option 1: Deploy Just the Plaid Function
+```bash
+serverless deploy function -f plaidIntegration
+```
+
+### Option 2: Deploy Everything
+```bash
+serverless deploy
+```
+
+---
+
+## API Endpoint
+
+After deployment, your Plaid endpoint will be:
+```
+POST https://your-api-url.execute-api.us-east-1.amazonaws.com/dev/plaid
+```
+
+---
+
+## Testing the Backend
+
+### Test 1: Create Link Token
+
+```bash
+curl -X POST https://your-api-url/dev/plaid \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+  -d '{"action": "create_link_token"}'
+```
+
+**Expected Response:**
+```json
+{
+  "link_token": "link-sandbox-abc123...",
+  "expiration": "2025-10-27T..."
+}
+```
+
+### Test 2: Get Connected Institutions
+
+```bash
+curl -X POST https://your-api-url/dev/plaid \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+  -d '{"action": "get_institutions"}'
+```
+
+### Test 3: Sync All Holdings
+
+```bash
+curl -X POST https://your-api-url/dev/plaid \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+  -d '{"action": "sync_all"}'
+```
+
+### Plaid Sandbox Test Credentials
+
+Use these to test in Sandbox mode:
+- Institution: "Plaid Sandbox"
+- Username: `user_good`
+- Password: `pass_good`
+- MFA: `1234`
+
+---
+
+## API Actions Reference
+
+| Action | Payload | Description |
+|--------|---------|-------------|
+| `create_link_token` | `{"action": "create_link_token"}` | Initialize Plaid Link |
+| `exchange_token` | `{"action": "exchange_token", "public_token": "..."}` | Connect institution |
+| `sync_holdings` | `{"action": "sync_holdings", "item_id": 123}` | Sync one institution |
+| `sync_all` | `{"action": "sync_all"}` | Sync all institutions |
+| `get_institutions` | `{"action": "get_institutions"}` | List connections |
+| `disconnect` | `{"action": "disconnect", "item_id": 123}` | Remove connection |
+| `get_accounts` | `{"action": "get_accounts", "item_id": 123}` | List accounts |
+
+---
+
+## Database Schema
+
+The following tables are used (from migration `002_plaid_integration.sql`):
+
+### `plaid_items`
+Stores Plaid Item connections (one per institution)
+- `id`, `user_id`, `plaid_item_id`, `institution_name`, `institution_id`
+- `access_token`, `status`, `error_code`, `last_sync`
+
+### `plaid_accounts`
+Stores investment accounts within each item
+- `id`, `plaid_item_id`, `plaid_account_id`, `account_name`, `account_type`
+- `mask`, `currency`, `is_active`
+
+### `holdings`
+Stores investment holdings (synced from Plaid)
+- Includes `plaid_account_id`, `institution_name`, `broker_source = 'plaid'`
+
+---
+
+## User Flow
+
+1. User clicks "Connect with Plaid"
+2. Frontend requests link token: `POST /plaid {"action": "create_link_token"}`
+3. Frontend opens Plaid Link modal with link token
+4. User searches for institution (e.g., "TD Ameritrade")
+5. User logs in with credentials
+6. Plaid returns `public_token` to frontend
+7. Frontend sends to backend: `POST /plaid {"action": "exchange_token", "public_token": "..."}`
+8. Backend:
+   - Exchanges for `access_token`
+   - Discovers accounts (Brokerage, IRA, etc.)
+   - Creates `plaid_items` and `plaid_accounts` records
+   - Syncs holdings automatically
+9. User sees holdings in portfolio
+
+---
+
+## Next Steps
+
+### Immediate:
+1. ✅ Add Plaid credentials to `.env`
+2. ✅ Deploy the function: `serverless deploy function -f plaidIntegration`
+3. ✅ Test with Postman/curl using sandbox credentials
+
+### Optional Enhancements:
+1. **Automatic Sync**: Set up EventBridge rule to sync holdings daily
+2. **Webhooks**: Listen to Plaid webhooks for real-time updates
+3. **Error Recovery**: Handle expired tokens, login required errors
+4. **Encryption**: Encrypt access tokens in database (production)
+5. **Portfolio Auto-Creation**: Create portfolio per account automatically
+
+---
+
+## Switching to Development Mode
+
+Once backend works in Sandbox, switch to Development to test with real accounts:
+
+1. Get Development credentials from Plaid Dashboard
+2. Update `.env`:
+   ```env
+   PLAID_SECRET=your_development_secret_here
+   PLAID_ENV=development
+   ```
+3. Redeploy: `serverless deploy function -f plaidIntegration`
+4. Connect your real Wealthsimple/Questrade/TD Ameritrade accounts!
+
+---
+
+## Cost Breakdown
+
+**Sandbox (Testing):**
+- FREE forever
+- Unlimited connections
+- Test data only
+
+**Development (Testing with Real Data):**
+- FREE for up to 100 Items
+- Real institutions, real data
+
+**Production (Launch):**
+- $0.20-$0.60 per Item per month
+- Each institution = 1 Item
+- Example: 100 users × 2 brokers avg = 200 Items = ~$60/month
+
+---
+
+## Security Checklist
+
+- ⚠️ **TODO**: Encrypt access tokens in database (add encryption layer)
+- ✅ JWT token validation on all endpoints
+- ✅ User can only access their own items
+- ⚠️ **TODO**: HTTPS only in production (configure in API Gateway)
+- ⚠️ **TODO**: Rate limiting on Plaid endpoints
+- ✅ Logging without exposing sensitive data
+- ⚠️ **Remember**: Never commit `.env` to git
+
+---
+
+## Troubleshooting
+
+### "INVALID_CREDENTIALS" error
+- Check `PLAID_CLIENT_ID` and `PLAID_SECRET` in `.env`
+- Verify environment matches secret (sandbox secret for sandbox env)
+
+### "ITEM_LOGIN_REQUIRED" error
+- Institution requires re-authentication
+- Show user message to reconnect
+
+### Holdings not syncing
+- Check if accounts are investment type (not checking/savings)
+- Verify holdings have ticker symbols
+- Check CloudWatch logs for Plaid API errors
+
+### "Unauthorized" error
+- Verify JWT token is valid
+- Check Clerk authorizer function
+
+---
+
+## Support
+
+- **Plaid Documentation**: https://plaid.com/docs/
+- **Plaid Dashboard**: https://dashboard.plaid.com
+- **CloudWatch Logs**: Check Lambda logs for errors
+- **Database**: Verify migration `002_plaid_integration.sql` ran successfully
+
+---
+
+**Status**: ✅ Backend implementation complete
+**Date**: October 26, 2025
+

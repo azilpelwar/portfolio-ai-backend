@@ -59,7 +59,7 @@ function createResponse(statusCode, body, headers = {}) {
         headers: {
             'Content-Type': 'application/json',
             'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-User-ID',
+            'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
             'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
             ...headers
         },
@@ -69,26 +69,19 @@ function createResponse(statusCode, body, headers = {}) {
 
 /**
  * Extract user ID from Clerk authorizer context
- * Falls back to X-User-ID header for local testing
+ * @param {Object} event - API Gateway event
+ * @returns {string} - User ID
+ * @throws {Error} If user ID is not found in authorizer context
  */
 function extractUserId(event) {
-    // Primary: Get from Clerk authorizer context (production)
     const clerkUserId = event.requestContext?.authorizer?.userId;
     
-    if (clerkUserId) {
-        console.log('Using Clerk user ID from authorizer:', clerkUserId);
-        return clerkUserId;
+    if (!clerkUserId) {
+        throw new Error('User authentication required. Please provide valid JWT token.');
     }
     
-    // Fallback: X-User-ID header for local testing
-    const headerUserId = event.headers['X-User-ID'] || event.headers['x-user-id'];
-    
-    if (headerUserId) {
-        console.warn('Using X-User-ID header for local testing - not for production!');
-        return headerUserId;
-    }
-    
-    throw new Error('User authentication required. Please provide valid JWT token.');
+    console.log('Using Clerk user ID from authorizer:', clerkUserId);
+    return clerkUserId;
 }
 
 /**
@@ -170,14 +163,22 @@ function delay(ms) {
 /**
  * Make authenticated request to Kite API with retry logic
  */
-async function makeKiteRequest(endpoint, accessToken, options = {}) {
-    console.log('Making Kite API request:', endpoint);
+async function makeKiteRequest(endpoint, accessToken, options = {}) {    // Validate inputs
+    if (!accessToken || accessToken.trim() === '') {
+        throw new Error('Access token is required');
+    }
+    
+    if (!KITE_CONFIG.apiKey) {
+        throw new Error('Kite API key is not configured');
+    }
+    
+    const authHeader = `token ${KITE_CONFIG.apiKey}:${accessToken}`;
     
     const config = {
         method: 'GET',
         url: `${KITE_CONFIG.baseUrl}${endpoint}`,
         headers: {
-            'Authorization': `token ${KITE_CONFIG.apiKey}:${accessToken}`,
+            'Authorization': authHeader,
             'X-Kite-Version': '3',
             'User-Agent': 'Portfolio-AI-Backend/1.0.0'
         },
@@ -190,19 +191,36 @@ async function makeKiteRequest(endpoint, accessToken, options = {}) {
             const response = await axios(config);
             return response.data;
         } catch (error) {
-            console.error(`Kite API request attempt ${attempt} failed:`, error.message);
+            console.error(`Kite API request failed (attempt ${attempt}/${MAX_RETRIES}):`, error.message);
             
             if (error.response) {
                 const status = error.response.status;
+                const responseData = error.response.data;
                 
-                // Don't retry on authentication errors
+                // Log detailed error for auth failures
                 if (status === 401 || status === 403) {
-                    throw new Error('Authentication failed. Please reconnect your Kite account.');
+                    console.error('Kite API authentication error details:', {
+                        status,
+                        error_type: responseData?.error_type,
+                        message: responseData?.message,
+                        data: responseData,
+                        endpoint
+                    });
+                    
+                    // Check for specific Kite error types
+                    if (responseData?.error_type === 'TokenException' || 
+                        responseData?.error_type === 'InvalidSessionException' ||
+                        responseData?.message?.includes('token') ||
+                        responseData?.message?.includes('session')) {
+                        throw new Error('Kite access token has expired. Kite tokens expire daily around 7:30-8:30 AM IST. Please reconnect your Kite account.');
+                    }
+                    
+                    throw new Error(`Kite authentication failed (${status}). ${responseData?.message || responseData?.error_type || 'Token may have expired. Please reconnect your Kite account.'}`);
                 }
                 
                 // Don't retry on client errors (except rate limits)
                 if (status >= 400 && status < 500 && status !== 429) {
-                    throw new Error(`Kite API error: ${error.response.data?.message || error.message}`);
+                    throw new Error(`Kite API error (${status}): ${responseData?.message || responseData?.error_type || error.message}`);
                 }
             }
             
@@ -312,8 +330,6 @@ async function initiateKiteAuth(userId, state) {
         authUrl.searchParams.set('v', '3');
         authUrl.searchParams.set('state', state);
         
-        console.log(`Generated Kite auth URL for user ${userId}`);
-        
         return createResponse(200, {
             success: true,
             brokerType: 'kite',
@@ -334,8 +350,6 @@ async function initiateKiteAuth(userId, state) {
  */
 async function handleKiteSpecificCallback(event) {
     try {
-        console.log('Processing Kite OAuth callback');
-        
         // Parse request body
         let body = {};
         if (event.body) {
@@ -504,9 +518,35 @@ async function handleKiteCallback(userId, requestToken, state) {
 /**
  * Fetch and sync holdings from Kite
  */
-async function syncHoldings(event) {
-    console.log('Starting holdings sync');
+/**
+ * Check if Kite access token might be expired
+ * Kite tokens expire daily around 7:30-8:30 AM IST
+ * @param {Date|string} connectedAt - Connection timestamp
+ * @returns {Object} - {isExpired: boolean, hoursSinceConnection: number}
+ */
+function checkTokenExpiry(connectedAt) {
+    if (!connectedAt) {
+        return { isExpired: true, hoursSinceConnection: null, message: 'Connection timestamp not available' };
+    }
     
+    const connectionTime = new Date(connectedAt);
+    const now = new Date();
+    const hoursSinceConnection = (now - connectionTime) / (1000 * 60 * 60);
+    
+    // Check if connection was before today's market open (8:30 AM IST = 3:00 AM UTC)
+    // Also check if more than 24 hours have passed
+    const isExpired = hoursSinceConnection > 24 || 
+                      (now.getDate() !== connectionTime.getDate() && now.getHours() >= 3);
+    
+    return {
+        isExpired,
+        hoursSinceConnection: Math.round(hoursSinceConnection * 10) / 10,
+        connectionTime: connectionTime.toISOString(),
+        currentTime: now.toISOString()
+    };
+}
+
+async function syncHoldings(event) {
     try {
         const userId = extractUserId(event);
         
@@ -520,18 +560,58 @@ async function syncHoldings(event) {
             });
         }
         
+        if (!brokerConnection.access_token_encrypted) {
+            console.error('No encrypted access token found in broker connection');
+            return createResponse(400, {
+                error: 'Access token not found',
+                message: 'Please reconnect your Kite account'
+            });
+        }
+        
+        // Check if token might be expired
+        // Kite access tokens expire daily around 7:30-8:30 AM IST
+        const expiryCheck = checkTokenExpiry(brokerConnection.connected_at);
+        if (expiryCheck.isExpired) {
+            console.error('Kite token likely expired:', expiryCheck);
+            return createResponse(400, {
+                error: 'Kite access token expired',
+                message: 'Kite access tokens expire daily around 7:30-8:30 AM IST. Please reconnect your Kite account.',
+                details: {
+                    connectedAt: expiryCheck.connectionTime,
+                    hoursSinceConnection: expiryCheck.hoursSinceConnection,
+                    requiresReconnection: true
+                }
+            });
+        }
+        
         // Decrypt access token
-        const accessToken = decrypt(brokerConnection.access_token_encrypted);
+        let accessToken;
+        try {
+            accessToken = decrypt(brokerConnection.access_token_encrypted);
+            if (!accessToken || accessToken.trim() === '') {
+                throw new Error('Decrypted token is empty');
+            }
+        } catch (decryptError) {
+            console.error('Failed to decrypt access token:', decryptError.message);
+            console.error('Encrypted token length:', brokerConnection.access_token_encrypted?.length);
+            throw new Error('Failed to decrypt access token. Please reconnect your Kite account.');
+        }
+        
+        // Validate API key is configured
+        if (!KITE_CONFIG.apiKey) {
+            console.error('KITE_API_KEY is not configured');
+            throw new Error('Kite API key is not configured');
+        }
         
         // Fetch holdings from Kite
         const kiteResponse = await makeKiteRequest('/portfolio/holdings', accessToken);
         
-        if (!kiteResponse.data || !Array.isArray(kiteResponse.data)) {
-            throw new Error('Invalid response from Kite API');
+        if (!kiteResponse || !kiteResponse.data || !Array.isArray(kiteResponse.data)) {
+            console.error('Invalid Kite API response structure');
+            throw new Error('Invalid response from Kite API - expected array in data field');
         }
         
         const kiteHoldings = kiteResponse.data;
-        console.log(`Retrieved ${kiteHoldings.length} holdings from Kite`);
         
         // Get or create default portfolio
         const portfolio = await portfoliosModel.getOrCreateDefaultPortfolio(userId);
@@ -570,8 +650,6 @@ async function syncHoldings(event) {
         
         // Update last sync time
         await brokersModel.updateLastSync(userId, 'kite');
-        
-        console.log(`Sync completed: ${syncedHoldings.length} holdings synced`);
         
         return createResponse(200, {
             success: true,
@@ -623,19 +701,26 @@ async function disconnectBroker(event) {
     try {
         const userId = extractUserId(event);
         
-        // Check if connected
-        const isConnected = await brokersModel.isBrokerConnected(userId, 'kite');
-        if (!isConnected) {
+        // Get broker connection first to check if exists
+        const brokerConnection = await brokersModel.getBrokerConnection(userId, 'kite');
+        
+        if (!brokerConnection) {
+            return createResponse(404, {
+                error: 'No Kite account found',
+                message: 'User does not have a Kite connection to disconnect'
+            });
+        }
+        
+        // Check if already disconnected
+        if (!brokerConnection.connected) {
             return createResponse(400, {
-                error: 'No Kite account connected',
-                message: 'User does not have an active Kite connection'
+                error: 'Already disconnected',
+                message: 'Kite account is already disconnected'
             });
         }
         
         // Disconnect broker
         await brokersModel.disconnectBroker(userId, 'kite');
-        
-        console.log(`Kite account disconnected for user ${userId}`);
         
         return createResponse(200, {
             success: true,
@@ -644,6 +729,7 @@ async function disconnectBroker(event) {
         
     } catch (error) {
         console.error('Error disconnecting broker:', error);
+        console.error('Error stack:', error.stack);
         return createResponse(500, {
             error: 'Failed to disconnect broker',
             details: error.message
@@ -672,11 +758,9 @@ async function handleWealthsimpleSpecificCallback(event) {
 // ============================================================================
 
 exports.handler = async (event) => {
-    console.log('Received broker integration event');
-    
     try {
-        const path = event.path || event.rawPath || '';
-        const method = event.httpMethod || event.method || '';
+        const path = event.path || event.rawPath || event.requestPath || '';
+        const method = event.httpMethod || event.method || event.requestContext?.http?.method || '';
         
         // Route requests to appropriate handlers
         if (method === 'POST' && path.includes('/broker/kite/auth')) {
@@ -712,6 +796,7 @@ exports.handler = async (event) => {
         }
         
         // Unknown endpoint
+        console.error('Unknown endpoint:', { path, method });
         return createResponse(404, {
             error: 'Endpoint not found',
             path,
@@ -727,6 +812,7 @@ exports.handler = async (event) => {
         
     } catch (error) {
         console.error('Unhandled error in broker integration:', error);
+        console.error('Error stack:', error.stack);
         return createResponse(500, {
             error: 'Internal server error',
             details: error.message

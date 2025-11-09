@@ -5,7 +5,8 @@ AI-powered portfolio manager backend with AWS services and PostgreSQL database.
 ## 🚀 Features
 
 - **Portfolio Management**: Track stock holdings across multiple portfolios
-- **Broker Integration**: Connect to Kite (Zerodha), Questrade, and more
+- **Plaid Integration**: Connect 1000+ US/Canadian brokers (TD Ameritrade, Fidelity, Questrade, Wealthsimple, etc.)
+- **Kite Integration**: Direct integration with Zerodha for Indian brokers
 - **Multi-Currency Support**: USD, CAD, INR with automatic conversion
 - **Real-time Sync**: Automatic portfolio synchronization from brokers
 - **AI Analysis**: Portfolio insights using AWS Bedrock (Claude)
@@ -19,7 +20,8 @@ AI-powered portfolio manager backend with AWS services and PostgreSQL database.
 - **Cloud**: AWS Lambda, API Gateway, RDS
 - **Framework**: Serverless Framework
 - **Authentication**: Clerk JWT
-- **Broker APIs**: Kite Connect, Questrade (planned)
+- **Financial Data**: Plaid (1000+ institutions)
+- **Broker APIs**: Kite Connect, Plaid Investments
 - **AI**: AWS Bedrock (Claude)
 
 ## 🏗️ Architecture
@@ -97,11 +99,17 @@ KITE_API_KEY=your-kite-api-key
 KITE_API_SECRET=your-kite-api-secret
 KITE_REDIRECT_URL=https://your-domain.com/auth/kite/callback
 
+# Plaid Integration
+PLAID_CLIENT_ID=your-plaid-client-id
+PLAID_SECRET=your-plaid-secret
+PLAID_ENV=sandbox
+PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+
 # Encryption
 TOKEN_ENCRYPTION_KEY=$(openssl rand -hex 32)
 ```
 
-See [docs/CLERK_SETUP.md](docs/CLERK_SETUP.md) for detailed Clerk configuration.
+See [docs/CLERK_SETUP.md](docs/CLERK_SETUP.md) for Clerk configuration and [docs/PLAID_INTEGRATION.md](docs/PLAID_INTEGRATION.md) for Plaid setup.
 
 ### 4. Create Database and Schema
 
@@ -301,8 +309,9 @@ Response:
 - **users** - User accounts (Clerk integration ready)
 - **portfolios** - User portfolios (supports multiple)
 - **holdings** - Stock holdings in portfolios
-- **broker_connections** - Connected broker accounts
-- **user_sessions** - Session management
+- **broker_connections** - Connected broker accounts (Kite, etc.)
+- **plaid_items** - Plaid institution connections
+- **plaid_accounts** - Investment accounts from Plaid
 
 ### Key Features
 
@@ -399,17 +408,21 @@ portfolio-ai-backend/
 │   │   ├── schema.sql              # Tables, indexes, views
 │   │   ├── seed.sql                # Test data (dev only)
 │   │   ├── connection.js           # DB connection pool
+│   │   ├── migrations/             # Database migrations
+│   │   │   └── 002_plaid_integration.sql
 │   │   └── models/                 # Data models
 │   │       ├── users.js
 │   │       ├── portfolios.js
 │   │       ├── holdings.js
 │   │       ├── brokers.js
-│   │       └── sessions.js
+│   │       ├── plaidItems.js
+│   │       └── plaidAccounts.js
 │   ├── functions/
 │   │   ├── authorizer/             # Clerk JWT authorizer
 │   │   ├── user-sync/              # Clerk webhook handler
 │   │   ├── portfolio-api/          # Portfolio CRUD
-│   │   ├── broker-integration/     # Broker OAuth & sync
+│   │   ├── broker-integration/     # Kite OAuth & sync
+│   │   ├── plaid-integration/      # Plaid connection & sync
 │   │   ├── currency-converter/     # Multi-currency support
 │   │   ├── data-fetcher/           # Stock data fetching
 │   │   └── portfolio-analyzer/     # AI-powered analysis
@@ -422,12 +435,16 @@ portfolio-ai-backend/
 │   ├── cloudwatch-insights-queries.md # Pre-built queries
 │   └── README.md                   # Scripts documentation
 ├── docs/
+│   ├── adr/                        # Architecture Decision Records
+│   │   ├── README.md               # ADR index
+│   │   └── 001-plaid-integration.md
 │   ├── API_EXAMPLES.md             # API usage examples
 │   ├── BROKER_INTEGRATION.md       # Broker setup guide
 │   ├── CLERK_SETUP.md              # Auth setup guide
 │   ├── CLERK_JWT_AUTHORIZATION.md  # JWT auth implementation
 │   ├── DEPLOYMENT_STEPS.md         # Deployment guide
 │   ├── ENVIRONMENT_VARIABLES.md    # Configuration guide
+│   ├── PLAID_INTEGRATION.md        # Plaid setup & usage
 │   └── TESTING_AUTH.md             # Auth testing guide
 ├── tests/
 ├── .gitignore
@@ -439,10 +456,11 @@ portfolio-ai-backend/
 
 - [x] PostgreSQL migration
 - [x] Kite (Zerodha) integration
+- [x] Plaid integration (1000+ brokers)
 - [x] Clerk JWT authentication
 - [x] User sync webhook
-- [ ] Questrade integration
-- [ ] Wealthsimple integration
+- [ ] Plaid webhooks for real-time updates
+- [ ] Automatic daily sync
 - [ ] Real-time price updates
 - [ ] Portfolio performance analytics
 - [ ] Tax loss harvesting suggestions
@@ -458,8 +476,13 @@ portfolio-ai-backend/
 ### API & Integration
 - [API Examples](docs/API_EXAMPLES.md) - Complete API usage examples
 - [Broker Integration](docs/BROKER_INTEGRATION.md) - Broker connection guide
+- [Plaid Integration](docs/PLAID_INTEGRATION.md) - Plaid setup and usage
 - [Environment Variables](docs/ENVIRONMENT_VARIABLES.md) - Configuration reference
 - [Clerk JWT Authorization](docs/CLERK_JWT_AUTHORIZATION.md) - JWT authentication implementation
+
+### Architecture
+- [ADR Index](docs/adr/README.md) - Architecture Decision Records
+- [ADR 001: Plaid Integration](docs/adr/001-plaid-integration.md) - Plaid integration decision
 
 ## 🤝 Contributing
 

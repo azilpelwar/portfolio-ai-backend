@@ -37,28 +37,19 @@ function createResponse(statusCode, body, headers = {}) {
 
 /**
  * Extract user ID from Clerk authorizer context
- * Falls back to X-User-ID header for local testing
  * @param {Object} event - API Gateway event
  * @returns {string} - User ID
+ * @throws {Error} If user ID is not found in authorizer context
  */
 function getUserId(event) {
-    // Primary: Get from Clerk authorizer context (production)
     const clerkUserId = event.requestContext?.authorizer?.userId;
     
-    if (clerkUserId) {
-        console.log('Using Clerk user ID from authorizer:', clerkUserId);
-        return clerkUserId;
+    if (!clerkUserId) {
+        throw new Error('User authentication required. Please provide valid JWT token.');
     }
     
-    // Fallback: X-User-ID header for local testing
-    const headerUserId = event.headers['X-User-ID'] || event.headers['x-user-id'];
-    
-    if (headerUserId) {
-        console.warn('Using X-User-ID header for local testing - not for production!');
-        return headerUserId;
-    }
-    
-    throw new Error('User authentication required. Please provide valid JWT token.');
+    console.log('Using Clerk user ID from authorizer:', clerkUserId);
+    return clerkUserId;
 }
 
 /**

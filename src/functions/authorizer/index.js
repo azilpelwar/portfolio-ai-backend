@@ -115,10 +115,18 @@ exports.handler = async (event) => {
     } catch (error) {
         console.error('Authorization failed:', error.message);
         console.error('Error type:', error.name);
+        console.error('Error stack:', error.stack);
+        console.error('Method ARN:', event.methodArn);
+        console.error('Authorization token present:', !!event.authorizationToken);
         
         // Handle specific JWT errors
         if (error.name === 'JsonWebTokenError') {
             console.error('Invalid JWT token format or signature');
+            console.error('Token details:', {
+                hasToken: !!event.authorizationToken,
+                tokenLength: event.authorizationToken?.length || 0,
+                tokenPrefix: event.authorizationToken?.substring(0, 20) || 'N/A'
+            });
             return generatePolicy('unauthorized', 'Deny', event.methodArn);
         }
         
@@ -130,6 +138,15 @@ exports.handler = async (event) => {
         if (error.name === 'NotBeforeError') {
             console.error('JWT token not yet valid');
             return generatePolicy('unauthorized', 'Deny', event.methodArn);
+        }
+        
+        // Log database-related errors specifically
+        if (error.message.includes('User not found') || error.message.includes('Unauthorized')) {
+            console.error('Database/user validation error:', error.message);
+            console.error('This usually means:');
+            console.error('1. User does not exist in database');
+            console.error('2. User webhook has not been processed yet');
+            console.error('3. User was deleted from database');
         }
         
         // For configuration errors or other issues, deny access

@@ -27,8 +27,8 @@ FUNCTIONS=(
   "dataFetcher"
   "currencyConverter"
   "portfolioApi"
-  "auth"
   "brokerIntegration"
+  "plaidIntegration"
   "userSync"
 )
 
@@ -86,9 +86,24 @@ if [[ "$*" == *"--follow"* ]]; then
         
         if [ -n "$EVENTS" ]; then
           echo "$EVENTS" | while IFS=$'\t' read -r timestamp stream message; do
+            # Skip empty messages or lines without content
+            if [ -z "$message" ] || [ -z "$timestamp" ]; then
+              continue
+            fi
+            
             func_name=$(echo "$log_group" | awk -F'-' '{print $NF}')
+            
+            # Skip if timestamp is not numeric
+            if ! [[ "$timestamp" =~ ^[0-9]+$ ]]; then
+              continue
+            fi
+            
             dt=$(date -r $((timestamp / 1000)) '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "")
-            echo -e "${CYAN}[$dt]${NC} ${YELLOW}[$func_name]${NC} $message"
+            
+            # Only output if we have a valid message
+            if [ -n "$message" ]; then
+              echo -e "${CYAN}[$dt]${NC} ${YELLOW}[$func_name]${NC} $message"
+            fi
           done
         fi
       fi
@@ -116,7 +131,10 @@ else
         --query 'events[].[timestamp,message]' \
         --output text 2>/dev/null | \
         while IFS=$'\t' read -r timestamp message; do
-          echo -e "$timestamp\t$func_name\t$message"
+          # Skip empty messages or invalid timestamps
+          if [ -n "$timestamp" ] && [ -n "$message" ] && [[ "$timestamp" =~ ^[0-9]+$ ]]; then
+            echo -e "$timestamp\t$func_name\t$message"
+          fi
         done >> "$TEMP_FILE"
     fi
   done
@@ -124,13 +142,18 @@ else
   # Sort by timestamp and display
   if [ -s "$TEMP_FILE" ]; then
     sort -n "$TEMP_FILE" | while IFS=$'\t' read -r timestamp func_name message; do
+      # Skip empty lines
+      if [ -z "$timestamp" ] || [ -z "$message" ]; then
+        continue
+      fi
+      
       # Check if timestamp is numeric
       if [[ "$timestamp" =~ ^[0-9]+$ ]]; then
         dt=$(date -r $((timestamp / 1000)) '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "")
-        echo -e "${CYAN}[$dt]${NC} ${YELLOW}[$func_name]${NC} $message"
-      else
-        # Invalid timestamp, skip or show raw
-        echo -e "${YELLOW}[unknown]${NC} ${YELLOW}[$func_name]${NC} $message"
+        # Only output if message is not empty
+        if [ -n "$message" ]; then
+          echo -e "${CYAN}[$dt]${NC} ${YELLOW}[$func_name]${NC} $message"
+        fi
       fi
     done
   else

@@ -1,13 +1,12 @@
 /**
  * Test file for Portfolio Data Model
  * 
- * This test suite covers all the portfolio model functions including
- * CRUD operations, data transformations, and portfolio analysis.
+ * This test suite covers portfolio model helper functions,
+ * data transformations, and portfolio analysis.
  */
 
 const {
     HOLDING_SCHEMA,
-    TABLE_CONFIG,
     generateHoldingKey,
     parseHoldingKey,
     validateHoldingData,
@@ -103,11 +102,8 @@ console.log('=' .repeat(70));
 
 // Test 1: Schema and Configuration
 console.log('📊 Test 1: Schema and Configuration\n');
-console.log(`Table Name: ${TABLE_CONFIG.name}`);
-console.log(`Partition Key: ${TABLE_CONFIG.partitionKey}`);
-console.log(`Sort Key: ${TABLE_CONFIG.sortKey}`);
 console.log(`Schema Fields: ${Object.keys(HOLDING_SCHEMA).length} fields defined`);
-console.log('✅ Schema and configuration loaded successfully');
+console.log('✅ Schema loaded successfully');
 
 // Test 2: Holding Key Generation
 console.log('\n🔑 Test 2: Holding Key Generation\n');

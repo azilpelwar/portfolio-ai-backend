@@ -36,7 +36,6 @@
 -- DROP TABLES (for clean migration)
 -- ============================================================================
 
-DROP TABLE IF EXISTS user_sessions CASCADE;
 DROP TABLE IF EXISTS broker_connections CASCADE;
 DROP TABLE IF EXISTS holdings CASCADE;
 DROP TABLE IF EXISTS portfolios CASCADE;
@@ -68,6 +67,39 @@ CREATE TABLE portfolios (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Plaid Items table (institution connections)
+-- A Plaid Item represents one connection to a financial institution
+-- Example: User connects to TD Ameritrade = 1 Plaid Item
+CREATE TABLE plaid_items (
+    id SERIAL PRIMARY KEY,
+    user_id VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    plaid_item_id VARCHAR(255) NOT NULL UNIQUE,  -- Plaid's Item ID
+    institution_name VARCHAR(255) NOT NULL,  -- "TD Ameritrade", "Charles Schwab"
+    institution_id VARCHAR(255),  -- Plaid's institution ID
+    access_token TEXT NOT NULL,  -- Encrypted access token for Plaid API
+    status VARCHAR(50) DEFAULT 'active',  -- active, error, login_required
+    error_code VARCHAR(100),  -- Plaid error code if any
+    last_sync TIMESTAMP,  -- Last successful holdings sync
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Plaid Accounts table (individual accounts within each Plaid Item)
+-- Example: TD Ameritrade Item has 2 accounts (Brokerage, IRA)
+-- NOTE: Must be created before holdings table due to foreign key reference
+CREATE TABLE plaid_accounts (
+    id SERIAL PRIMARY KEY,
+    plaid_item_id INTEGER NOT NULL REFERENCES plaid_items(id) ON DELETE CASCADE,
+    plaid_account_id VARCHAR(255) NOT NULL UNIQUE,  -- Plaid's Account ID
+    account_name VARCHAR(255) NOT NULL,  -- "Brokerage ****1234"
+    account_type VARCHAR(100),  -- brokerage, ira, 401k, etc.
+    mask VARCHAR(10),  -- Last 4 digits: "1234"
+    currency VARCHAR(10) DEFAULT 'USD',  -- USD, CAD, INR
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Holdings table (current portfolio holdings)
 CREATE TABLE holdings (
     id SERIAL PRIMARY KEY,
@@ -88,12 +120,17 @@ CREATE TABLE holdings (
     purchase_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     
     -- Broker information
-    broker_source VARCHAR(50),  -- 'manual', 'kite', 'questrade', etc.
+    broker_source VARCHAR(50),  -- 'manual', 'kite', 'questrade', 'plaid', etc.
     broker_account_id VARCHAR(255),
     instrument_token VARCHAR(255),
     isin VARCHAR(50),
     exchange VARCHAR(50),
     product VARCHAR(50),
+    
+    -- Plaid integration (for Plaid-synced holdings)
+    plaid_account_id INTEGER REFERENCES plaid_accounts(id) ON DELETE CASCADE,
+    account_name VARCHAR(255),  -- Account name from Plaid (e.g., "Brokerage ****1234")
+    institution_name VARCHAR(255),  -- Institution name from Plaid (e.g., "TD Ameritrade")
     
     -- Calculated fields (stored for performance)
     total_invested DECIMAL(18, 2),
@@ -106,9 +143,7 @@ CREATE TABLE holdings (
     notes TEXT,
     tags TEXT[],  -- Array of tags
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    
-    UNIQUE(user_id, symbol, broker_source)
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Broker connections table
@@ -138,16 +173,6 @@ CREATE TABLE broker_connections (
     UNIQUE(user_id, broker_type)
 );
 
--- User sessions table (for future Clerk integration)
-CREATE TABLE user_sessions (
-    id SERIAL PRIMARY KEY,
-    user_id VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    session_token TEXT UNIQUE NOT NULL,
-    expires_at TIMESTAMP NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    last_activity_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
 -- ============================================================================
 -- INDEXES FOR PERFORMANCE
 -- ============================================================================
@@ -156,12 +181,16 @@ CREATE INDEX idx_holdings_user_id ON holdings(user_id);
 CREATE INDEX idx_holdings_symbol ON holdings(symbol);
 CREATE INDEX idx_holdings_currency ON holdings(currency);
 CREATE INDEX idx_holdings_portfolio_id ON holdings(portfolio_id);
+CREATE INDEX idx_holdings_plaid_account_id ON holdings(plaid_account_id);
 CREATE INDEX idx_broker_connections_user_id ON broker_connections(user_id);
 CREATE INDEX idx_broker_connections_broker_type ON broker_connections(broker_type);
 CREATE INDEX idx_portfolios_user_id ON portfolios(user_id);
-CREATE INDEX idx_sessions_user_id ON user_sessions(user_id);
-CREATE INDEX idx_sessions_token ON user_sessions(session_token);
-CREATE INDEX idx_sessions_expires_at ON user_sessions(expires_at);
+CREATE INDEX idx_plaid_items_user_id ON plaid_items(user_id);
+CREATE INDEX idx_plaid_items_status ON plaid_items(status);
+CREATE INDEX idx_plaid_items_plaid_item_id ON plaid_items(plaid_item_id);
+CREATE INDEX idx_plaid_accounts_item_id ON plaid_accounts(plaid_item_id);
+CREATE INDEX idx_plaid_accounts_plaid_account_id ON plaid_accounts(plaid_account_id);
+CREATE INDEX idx_plaid_accounts_is_active ON plaid_accounts(is_active);
 
 -- ============================================================================
 -- TRIGGERS FOR UPDATED_AT TIMESTAMPS
@@ -188,6 +217,27 @@ CREATE TRIGGER update_holdings_updated_at BEFORE UPDATE ON holdings
 
 CREATE TRIGGER update_broker_connections_updated_at BEFORE UPDATE ON broker_connections
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_plaid_items_updated_at BEFORE UPDATE ON plaid_items
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_plaid_accounts_updated_at BEFORE UPDATE ON plaid_accounts
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+-- ============================================================================
+-- UNIQUE CONSTRAINTS
+-- ============================================================================
+
+-- Holdings: Allow same stock in different accounts
+-- For Plaid holdings: user_id + symbol + plaid_account_id must be unique
+-- For Kite/manual holdings: user_id + symbol + broker_source must be unique
+CREATE UNIQUE INDEX idx_holdings_unique_plaid 
+ON holdings (user_id, symbol, plaid_account_id) 
+WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid';
+
+CREATE UNIQUE INDEX idx_holdings_unique_kite 
+ON holdings (user_id, symbol, broker_source) 
+WHERE plaid_account_id IS NULL AND broker_source IN ('kite', 'manual', 'questrade', 'wealthsimple');
 
 -- ============================================================================
 -- SCHEMA COMPLETE - No sample data included
@@ -288,17 +338,28 @@ $$ LANGUAGE plpgsql;
 -- COMMENTS FOR DOCUMENTATION
 -- ============================================================================
 
-COMMENT ON TABLE users IS 'User accounts - will integrate with Clerk authentication';
+COMMENT ON TABLE users IS 'User accounts - integrated with Clerk authentication';
 COMMENT ON TABLE portfolios IS 'User portfolios - supports multiple portfolios per user';
 COMMENT ON TABLE holdings IS 'Current stock holdings in portfolios';
 COMMENT ON TABLE broker_connections IS 'Connected broker accounts (Kite, Questrade, etc.)';
-COMMENT ON TABLE user_sessions IS 'User session management for Clerk integration';
+COMMENT ON TABLE plaid_items IS 'Stores Plaid Item connections - one row per financial institution';
+COMMENT ON TABLE plaid_accounts IS 'Stores individual accounts within each Plaid Item';
 
 COMMENT ON COLUMN holdings.total_invested IS 'Total amount invested (shares * average_price)';
 COMMENT ON COLUMN holdings.current_value IS 'Current value of holding (shares * current_price)';
 COMMENT ON COLUMN holdings.pnl IS 'Profit/Loss (current_value - total_invested)';
+COMMENT ON COLUMN holdings.plaid_account_id IS 'Links holding to Plaid account (NULL for Kite holdings)';
+COMMENT ON COLUMN holdings.account_name IS 'Account name from Plaid (e.g., "Brokerage ****1234")';
+COMMENT ON COLUMN holdings.institution_name IS 'Institution name from Plaid (e.g., "TD Ameritrade")';
 COMMENT ON COLUMN broker_connections.access_token_encrypted IS 'Encrypted OAuth access token';
 COMMENT ON COLUMN broker_connections.refresh_token_encrypted IS 'Encrypted OAuth refresh token';
+COMMENT ON COLUMN plaid_items.plaid_item_id IS 'Unique Item ID from Plaid API';
+COMMENT ON COLUMN plaid_items.access_token IS 'Encrypted access token for Plaid API calls';
+COMMENT ON COLUMN plaid_items.status IS 'Connection status: active, error, login_required';
+COMMENT ON COLUMN plaid_items.last_sync IS 'Timestamp of last successful holdings sync';
+COMMENT ON COLUMN plaid_accounts.plaid_account_id IS 'Unique Account ID from Plaid API';
+COMMENT ON COLUMN plaid_accounts.account_type IS 'Type of account: brokerage, ira, 401k, etc.';
+COMMENT ON COLUMN plaid_accounts.mask IS 'Last 4 digits of account number for display';
 
 -- ============================================================================
 -- MIGRATION COMPLETE

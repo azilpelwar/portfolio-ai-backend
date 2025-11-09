@@ -272,11 +272,11 @@ async function handleUserDeleted(userData) {
         
         // Delete user and all related records explicitly
         // This deletes records from:
-        // - user_sessions (session tokens)
         // - broker_connections (broker integrations)
         // - holdings (portfolio holdings)
         // - portfolios (user portfolios)
         // - users (main user record)
+        // Note: Sessions are managed by Clerk JWT system, not stored in database
         const deletionSummary = await usersModel.deleteUserWithRelatedRecords(userData.id);
         
         console.log('User and related records deleted successfully:', deletionSummary);

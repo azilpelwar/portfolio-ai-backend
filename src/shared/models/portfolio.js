@@ -1,66 +1,61 @@
 /**
  * Portfolio Data Model
  * 
- * This module provides the data model, DynamoDB schema, and helper functions
+ * This module provides helper functions and portfolio analysis utilities
  * for managing portfolio holdings and performing portfolio analysis.
  */
 
-const AWS = require('aws-sdk');
-
-// DynamoDB client configuration
-const dynamodb = new AWS.DynamoDB.DocumentClient({
-    region: process.env.AWS_REGION || 'us-east-1'
-});
-
-// Table configuration
-const TABLE_CONFIG = {
-    name: `portfolio-${process.env.STAGE || 'dev'}-portfolios`,
-    partitionKey: 'userId',
-    sortKey: 'holdingKey'
-};
-
 // ============================================================================
-// DYNAMODB SCHEMA AND STRUCTURE
+// HOLDING SCHEMA
 // ============================================================================
 
 /**
  * Portfolio holding item structure
  * 
- * Partition Key: userId (String) - Unique identifier for the user
- * Sort Key: holdingKey (String) - Format: "SYMBOL#TIMESTAMP"
+ * This schema represents the structure of holding data as it appears
+ * in the PostgreSQL database and API responses.
  * 
- * Example holdingKey: "AAPL#2025-01-15T10:30:00.000Z"
+ * Database fields (snake_case) are transformed to camelCase in API responses.
  */
 const HOLDING_SCHEMA = {
     // Primary Keys
-    userId: 'String',           // Partition key - user identifier
-    holdingKey: 'String',       // Sort key - "SYMBOL#TIMESTAMP"
+    id: 'Number',               // Primary key (database)
+    userId: 'String',           // User identifier (user_id in DB)
+    portfolioId: 'Number',      // Portfolio identifier (portfolio_id in DB, optional)
     
     // Stock Information
     symbol: 'String',           // Stock symbol (e.g., "AAPL", "SHOP.TO")
-    shares: 'Number',           // Number of shares
-    purchasePrice: 'Number',    // Price per share at purchase
-    currentPrice: 'Number',     // Current market price
+    companyName: 'String',       // Company name (company_name in DB, optional)
+    shares: 'Number',           // Number of shares (DECIMAL in DB)
+    
+    // Pricing
+    averagePrice: 'Number',      // Average purchase price per share (average_price in DB)
+    currentPrice: 'Number',      // Current market price (current_price in DB, optional)
     currency: 'String',         // Currency code (USD, CAD, INR, etc.)
     
     // Transaction Details
-    purchaseDate: 'String',     // ISO date string of purchase
-    timestamp: 'String',        // ISO timestamp of record creation
+    purchaseDate: 'String',     // ISO date string of purchase (purchase_date in DB)
     
-    // Broker and Account Information
-    broker: 'String',           // Broker name/identifier
-    accountId: 'String',        // Account identifier (optional)
+    // Broker Information
+    brokerSource: 'String',     // Broker source identifier (broker_source in DB, e.g., 'manual', 'kite', 'questrade')
+    brokerAccountId: 'String',  // Broker account identifier (broker_account_id in DB, optional)
+    instrumentToken: 'String',  // Broker instrument token (instrument_token in DB, optional)
+    isin: 'String',            // ISIN identifier (isin in DB, optional)
+    exchange: 'String',         // Exchange name (exchange in DB, optional)
+    product: 'String',          // Product type (product in DB, optional)
     
-    // Calculated Fields
-    totalCost: 'Number',        // shares * purchasePrice
-    currentValue: 'Number',     // shares * currentPrice
-    unrealizedGainLoss: 'Number', // currentValue - totalCost
-    gainLossPercentage: 'Number', // (unrealizedGainLoss / totalCost) * 100
+    // Calculated Fields (stored in database)
+    totalInvested: 'Number',     // Total amount invested (total_invested in DB) = shares * average_price
+    currentValue: 'Number',      // Current value (current_value in DB) = shares * current_price
+    pnl: 'Number',              // Profit and Loss (pnl in DB) = current_value - total_invested
+    dayChange: 'Number',        // Day change amount (day_change in DB, optional)
+    dayChangePercent: 'Number',  // Day change percentage (day_change_percent in DB, optional)
     
     // Metadata
-    notes: 'String',            // User notes (optional)
-    tags: 'List<String>',       // User-defined tags (optional)
-    lastUpdated: 'String'       // ISO timestamp of last update
+    notes: 'String',            // User notes (notes in DB, optional)
+    tags: 'Array<String>',     // User-defined tags (tags in DB as TEXT[], optional)
+    createdAt: 'String',        // ISO timestamp of record creation (created_at in DB)
+    updatedAt: 'String'         // ISO timestamp of last update (updated_at in DB)
 };
 
 // ============================================================================
@@ -129,24 +124,24 @@ function parseHoldingKey(holdingKey) {
 function validateHoldingData(holdingData) {
     const errors = [];
     
-    // Required fields
-    const requiredFields = ['symbol', 'shares', 'purchasePrice', 'currency', 'purchaseDate', 'broker'];
+    // Required fields (using API field names)
+    const requiredFields = ['symbol', 'shares', 'averagePrice', 'currency'];
     requiredFields.forEach(field => {
-        if (!holdingData[field]) {
+        if (holdingData[field] === undefined || holdingData[field] === null) {
             errors.push(`Missing required field: ${field}`);
         }
     });
     
     // Data type validation
-    if (holdingData.shares && (typeof holdingData.shares !== 'number' || holdingData.shares <= 0)) {
+    if (holdingData.shares !== undefined && (typeof holdingData.shares !== 'number' || holdingData.shares <= 0)) {
         errors.push('Shares must be a positive number');
     }
     
-    if (holdingData.purchasePrice && (typeof holdingData.purchasePrice !== 'number' || holdingData.purchasePrice <= 0)) {
-        errors.push('Purchase price must be a positive number');
+    if (holdingData.averagePrice !== undefined && (typeof holdingData.averagePrice !== 'number' || holdingData.averagePrice <= 0)) {
+        errors.push('Average price must be a positive number');
     }
     
-    if (holdingData.currentPrice && (typeof holdingData.currentPrice !== 'number' || holdingData.currentPrice < 0)) {
+    if (holdingData.currentPrice !== undefined && holdingData.currentPrice !== null && (typeof holdingData.currentPrice !== 'number' || holdingData.currentPrice < 0)) {
         errors.push('Current price must be a non-negative number');
     }
     
@@ -169,242 +164,6 @@ function validateHoldingData(holdingData) {
 }
 
 // ============================================================================
-// CRUD OPERATIONS
-// ============================================================================
-
-/**
- * Save a new holding to the portfolio
- * @param {string} userId - User identifier
- * @param {string} symbol - Stock symbol
- * @param {string|Date} timestamp - Purchase timestamp
- * @param {Object} holdingData - Holding data
- * @returns {Promise<Object>} - Saved holding item
- */
-async function saveHolding(userId, symbol, timestamp, holdingData) {
-    try {
-        // Validate inputs
-        if (!userId || !symbol || !timestamp) {
-            throw new Error('UserId, symbol, and timestamp are required');
-        }
-        
-        // Validate holding data
-        const validation = validateHoldingData(holdingData);
-        if (!validation.isValid) {
-            throw new Error(`Invalid holding data: ${validation.errors.join(', ')}`);
-        }
-        
-        // Generate holding key
-        const holdingKey = generateHoldingKey(symbol, timestamp);
-        
-        // Prepare item for DynamoDB
-        const now = new Date().toISOString();
-        const purchaseDate = holdingData.purchaseDate instanceof Date ? 
-            holdingData.purchaseDate.toISOString() : holdingData.purchaseDate;
-        
-        const item = {
-            userId,
-            holdingKey,
-            symbol: symbol.toUpperCase(),
-            shares: holdingData.shares,
-            purchasePrice: holdingData.purchasePrice,
-            currentPrice: holdingData.currentPrice || holdingData.purchasePrice,
-            currency: holdingData.currency.toUpperCase(),
-            purchaseDate,
-            timestamp: now,
-            broker: holdingData.broker,
-            accountId: holdingData.accountId || null,
-            notes: holdingData.notes || null,
-            tags: holdingData.tags || [],
-            lastUpdated: now
-        };
-        
-        // Calculate derived fields
-        item.totalCost = item.shares * item.purchasePrice;
-        item.currentValue = item.shares * item.currentPrice;
-        item.unrealizedGainLoss = item.currentValue - item.totalCost;
-        item.gainLossPercentage = item.totalCost > 0 ? 
-            (item.unrealizedGainLoss / item.totalCost) * 100 : 0;
-        
-        // Save to DynamoDB
-        const params = {
-            TableName: TABLE_CONFIG.name,
-            Item: item,
-            ConditionExpression: 'attribute_not_exists(holdingKey)',
-            ReturnValues: 'ALL_OLD'
-        };
-        
-        const result = await dynamodb.put(params).promise();
-        
-        console.log(`Holding saved successfully: ${holdingKey} for user ${userId}`);
-        return item;
-        
-    } catch (error) {
-        if (error.code === 'ConditionalCheckFailedException') {
-            throw new Error(`Holding already exists: ${symbol} at ${timestamp}`);
-        }
-        console.error('Error saving holding:', error);
-        throw error;
-    }
-}
-
-/**
- * Get all holdings for a user
- * @param {string} userId - User identifier
- * @returns {Promise<Array>} - Array of holding items
- */
-async function getUserPortfolio(userId) {
-    try {
-        if (!userId) {
-            throw new Error('UserId is required');
-        }
-        
-        const params = {
-            TableName: TABLE_CONFIG.name,
-            KeyConditionExpression: 'userId = :userId',
-            ExpressionAttributeValues: {
-                ':userId': userId
-            }
-        };
-        
-        const result = await dynamodb.query(params).promise();
-        
-        console.log(`Retrieved ${result.Items.length} holdings for user ${userId}`);
-        return result.Items;
-        
-    } catch (error) {
-        console.error('Error retrieving user portfolio:', error);
-        throw error;
-    }
-}
-
-/**
- * Update the current price of a holding
- * @param {string} userId - User identifier
- * @param {string} holdingKey - Holding key
- * @param {number} newPrice - New current price
- * @returns {Promise<Object>} - Updated holding item
- */
-async function updateHoldingPrice(userId, holdingKey, newPrice) {
-    try {
-        if (!userId || !holdingKey || newPrice === undefined) {
-            throw new Error('UserId, holdingKey, and newPrice are required');
-        }
-        
-        if (typeof newPrice !== 'number' || newPrice < 0) {
-            throw new Error('New price must be a non-negative number');
-        }
-        
-        // Get current holding
-        const currentHolding = await getHolding(userId, holdingKey);
-        if (!currentHolding) {
-            throw new Error('Holding not found');
-        }
-        
-        // Calculate updated values
-        const currentValue = currentHolding.shares * newPrice;
-        const unrealizedGainLoss = currentValue - currentHolding.totalCost;
-        const gainLossPercentage = currentHolding.totalCost > 0 ? 
-            (unrealizedGainLoss / currentHolding.totalCost) * 100 : 0;
-        
-        // Update the holding
-        const params = {
-            TableName: TABLE_CONFIG.name,
-            Key: {
-                userId,
-                holdingKey
-            },
-            UpdateExpression: 'SET currentPrice = :currentPrice, currentValue = :currentValue, unrealizedGainLoss = :unrealizedGainLoss, gainLossPercentage = :gainLossPercentage, lastUpdated = :lastUpdated',
-            ExpressionAttributeValues: {
-                ':currentPrice': newPrice,
-                ':currentValue': currentValue,
-                ':unrealizedGainLoss': unrealizedGainLoss,
-                ':gainLossPercentage': gainLossPercentage,
-                ':lastUpdated': new Date().toISOString()
-            },
-            ReturnValues: 'ALL_NEW'
-        };
-        
-        const result = await dynamodb.update(params).promise();
-        
-        console.log(`Holding price updated: ${holdingKey} -> $${newPrice}`);
-        return result.Attributes;
-        
-    } catch (error) {
-        console.error('Error updating holding price:', error);
-        throw error;
-    }
-}
-
-/**
- * Delete a holding from the portfolio
- * @param {string} userId - User identifier
- * @param {string} holdingKey - Holding key
- * @returns {Promise<Object>} - Deleted holding item
- */
-async function deleteHolding(userId, holdingKey) {
-    try {
-        if (!userId || !holdingKey) {
-            throw new Error('UserId and holdingKey are required');
-        }
-        
-        // Get the holding before deletion
-        const holding = await getHolding(userId, holdingKey);
-        if (!holding) {
-            throw new Error('Holding not found');
-        }
-        
-        // Delete from DynamoDB
-        const params = {
-            TableName: TABLE_CONFIG.name,
-            Key: {
-                userId,
-                holdingKey
-            },
-            ReturnValues: 'ALL_OLD'
-        };
-        
-        const result = await dynamodb.delete(params).promise();
-        
-        console.log(`Holding deleted: ${holdingKey} for user ${userId}`);
-        return result.Attributes;
-        
-    } catch (error) {
-        console.error('Error deleting holding:', error);
-        throw error;
-    }
-}
-
-/**
- * Get a specific holding by key
- * @param {string} userId - User identifier
- * @param {string} holdingKey - Holding key
- * @returns {Promise<Object|null>} - Holding item or null if not found
- */
-async function getHolding(userId, holdingKey) {
-    try {
-        if (!userId || !holdingKey) {
-            throw new Error('UserId and holdingKey are required');
-        }
-        
-        const params = {
-            TableName: TABLE_CONFIG.name,
-            Key: {
-                userId,
-                holdingKey
-            }
-        };
-        
-        const result = await dynamodb.get(params).promise();
-        
-        return result.Item || null;
-        
-    } catch (error) {
-        console.error('Error retrieving holding:', error);
-        throw error;
-    }
-}
-
-// ============================================================================
 // PORTFOLIO ANALYSIS AND TRANSFORMATIONS
 // ============================================================================
 
@@ -423,8 +182,8 @@ function createPortfolioSummary(holdings) {
         currencies: {},
         symbols: {},
         totalValue: 0,
-        totalCost: 0,
-        totalUnrealizedGainLoss: 0,
+        totalInvested: 0,
+        totalPnl: 0,
         lastUpdated: new Date().toISOString()
     };
     
@@ -432,14 +191,19 @@ function createPortfolioSummary(holdings) {
         const currency = holding.currency;
         const symbol = holding.symbol;
         
+        // Support both old and new field names for backward compatibility
+        const totalInvested = holding.totalInvested || holding.totalCost || 0;
+        const currentValue = holding.currentValue || 0;
+        const pnl = holding.pnl !== undefined ? holding.pnl : (holding.unrealizedGainLoss !== undefined ? holding.unrealizedGainLoss : (currentValue - totalInvested));
+        
         // Initialize currency group if not exists
         if (!summary.currencies[currency]) {
             summary.currencies[currency] = {
                 holdings: [],
                 totalShares: 0,
-                totalCost: 0,
+                totalInvested: 0,
                 totalValue: 0,
-                unrealizedGainLoss: 0,
+                pnl: 0,
                 averagePurchasePrice: 0
             };
         }
@@ -449,9 +213,9 @@ function createPortfolioSummary(holdings) {
             summary.symbols[symbol] = {
                 holdings: [],
                 totalShares: 0,
-                totalCost: 0,
+                totalInvested: 0,
                 totalValue: 0,
-                unrealizedGainLoss: 0,
+                pnl: 0,
                 averagePurchasePrice: 0,
                 currency: holding.currency
             };
@@ -459,42 +223,42 @@ function createPortfolioSummary(holdings) {
         
         // Add to currency group
         summary.currencies[currency].holdings.push(holding);
-        summary.currencies[currency].totalShares += holding.shares;
-        summary.currencies[currency].totalCost += holding.totalCost;
-        summary.currencies[currency].totalValue += holding.currentValue;
-        summary.currencies[currency].unrealizedGainLoss += holding.unrealizedGainLoss;
+        summary.currencies[currency].totalShares += holding.shares || 0;
+        summary.currencies[currency].totalInvested += totalInvested;
+        summary.currencies[currency].totalValue += currentValue;
+        summary.currencies[currency].pnl += pnl;
         
         // Add to symbol group
         summary.symbols[symbol].holdings.push(holding);
-        summary.symbols[symbol].totalShares += holding.shares;
-        summary.symbols[symbol].totalCost += holding.totalCost;
-        summary.symbols[symbol].totalValue += holding.currentValue;
-        summary.symbols[symbol].unrealizedGainLoss += holding.unrealizedGainLoss;
+        summary.symbols[symbol].totalShares += holding.shares || 0;
+        summary.symbols[symbol].totalInvested += totalInvested;
+        summary.symbols[symbol].totalValue += currentValue;
+        summary.symbols[symbol].pnl += pnl;
         
         // Update totals
-        summary.totalCost += holding.totalCost;
-        summary.totalValue += holding.currentValue;
-        summary.totalUnrealizedGainLoss += holding.unrealizedGainLoss;
+        summary.totalInvested += totalInvested;
+        summary.totalValue += currentValue;
+        summary.totalPnl += pnl;
     });
     
     // Calculate averages and percentages
     Object.values(summary.currencies).forEach(currency => {
         currency.averagePurchasePrice = currency.totalShares > 0 ? 
-            currency.totalCost / currency.totalShares : 0;
-        currency.gainLossPercentage = currency.totalCost > 0 ? 
-            (currency.unrealizedGainLoss / currency.totalCost) * 100 : 0;
+            currency.totalInvested / currency.totalShares : 0;
+        currency.gainLossPercentage = currency.totalInvested > 0 ? 
+            (currency.pnl / currency.totalInvested) * 100 : 0;
     });
     
     Object.values(summary.symbols).forEach(symbol => {
         symbol.averagePurchasePrice = symbol.totalShares > 0 ? 
-            symbol.totalCost / symbol.totalShares : 0;
-        symbol.gainLossPercentage = symbol.totalCost > 0 ? 
-            (symbol.unrealizedGainLoss / symbol.totalCost) * 100 : 0;
+            symbol.totalInvested / symbol.totalShares : 0;
+        symbol.gainLossPercentage = symbol.totalInvested > 0 ? 
+            (symbol.pnl / symbol.totalInvested) * 100 : 0;
     });
     
     // Calculate overall portfolio performance
-    summary.overallGainLossPercentage = summary.totalCost > 0 ? 
-        (summary.totalUnrealizedGainLoss / summary.totalCost) * 100 : 0;
+    summary.overallGainLossPercentage = summary.totalInvested > 0 ? 
+        (summary.totalPnl / summary.totalInvested) * 100 : 0;
     
     return summary;
 }
@@ -519,29 +283,36 @@ function groupHoldingsBySymbol(holdings) {
                 symbol,
                 currency: holding.currency,
                 totalShares: 0,
-                totalCost: 0,
+                totalInvested: 0,
                 totalValue: 0,
-                unrealizedGainLoss: 0,
+                pnl: 0,
                 averagePurchasePrice: 0,
                 holdings: [],
                 purchaseDates: []
             };
         }
         
+        // Support both old and new field names for backward compatibility
+        const totalInvested = holding.totalInvested || holding.totalCost || 0;
+        const currentValue = holding.currentValue || 0;
+        const pnl = holding.pnl !== undefined ? holding.pnl : (holding.unrealizedGainLoss !== undefined ? holding.unrealizedGainLoss : (currentValue - totalInvested));
+        
         grouped[symbol].holdings.push(holding);
-        grouped[symbol].totalShares += holding.shares;
-        grouped[symbol].totalCost += holding.totalCost;
-        grouped[symbol].totalValue += holding.currentValue;
-        grouped[symbol].unrealizedGainLoss += holding.unrealizedGainLoss;
-        grouped[symbol].purchaseDates.push(holding.purchaseDate);
+        grouped[symbol].totalShares += holding.shares || 0;
+        grouped[symbol].totalInvested += totalInvested;
+        grouped[symbol].totalValue += currentValue;
+        grouped[symbol].pnl += pnl;
+        if (holding.purchaseDate) {
+            grouped[symbol].purchaseDates.push(holding.purchaseDate);
+        }
     });
     
     // Calculate averages and convert to array
     return Object.values(grouped).map(group => {
         group.averagePurchasePrice = group.totalShares > 0 ? 
-            group.totalCost / group.totalShares : 0;
-        group.gainLossPercentage = group.totalCost > 0 ? 
-            (group.unrealizedGainLoss / group.totalCost) * 100 : 0;
+            group.totalInvested / group.totalShares : 0;
+        group.gainLossPercentage = group.totalInvested > 0 ? 
+            (group.pnl / group.totalInvested) * 100 : 0;
         group.purchaseDates.sort(); // Sort dates chronologically
         
         return group;
@@ -582,12 +353,12 @@ function calculatePortfolioPerformance(holdings) {
         }
     };
     
-    // Calculate total return
-    const totalCost = holdings.reduce((sum, h) => sum + h.totalCost, 0);
-    const totalValue = holdings.reduce((sum, h) => sum + h.currentValue, 0);
-    performance.totalReturn = totalValue - totalCost;
-    performance.totalReturnPercentage = totalCost > 0 ? 
-        (performance.totalReturn / totalCost) * 100 : 0;
+    // Calculate total return (support both old and new field names)
+    const totalInvested = holdings.reduce((sum, h) => sum + (h.totalInvested || h.totalCost || 0), 0);
+    const totalValue = holdings.reduce((sum, h) => sum + (h.currentValue || 0), 0);
+    performance.totalReturn = totalValue - totalInvested;
+    performance.totalReturnPercentage = totalInvested > 0 ? 
+        (performance.totalReturn / totalInvested) * 100 : 0;
     
     // Find best and worst performers
     const symbolPerformance = groupHoldingsBySymbol(holdings);
@@ -602,8 +373,8 @@ function calculatePortfolioPerformance(holdings) {
     performance.currencyBreakdown = Object.entries(currencyGroups).map(([currency, data]) => ({
         currency,
         totalValue: data.totalValue,
-        totalCost: data.totalCost,
-        unrealizedGainLoss: data.unrealizedGainLoss,
+        totalInvested: data.totalInvested,
+        pnl: data.pnl,
         gainLossPercentage: data.gainLossPercentage,
         percentageOfPortfolio: totalValue > 0 ? (data.totalValue / totalValue) * 100 : 0
     }));
@@ -616,21 +387,13 @@ function calculatePortfolioPerformance(holdings) {
 // ============================================================================
 
 module.exports = {
-    // Schema and configuration
+    // Schema
     HOLDING_SCHEMA,
-    TABLE_CONFIG,
     
     // Helper functions
     generateHoldingKey,
     parseHoldingKey,
     validateHoldingData,
-    
-    // CRUD operations
-    saveHolding,
-    getUserPortfolio,
-    updateHoldingPrice,
-    deleteHolding,
-    getHolding,
     
     // Portfolio analysis
     createPortfolioSummary,

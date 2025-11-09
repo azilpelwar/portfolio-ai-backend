@@ -96,15 +96,38 @@ CLERK_WEBHOOK_SECRET=whsec_your_webhook_secret_here
 CLERK_SECRET_KEY=sk_test_your_secret_key_here
 ```
 
+### Plaid Integration
+
+```bash
+# Plaid Client ID (from https://dashboard.plaid.com → Team Settings → Keys)
+PLAID_CLIENT_ID=your_plaid_client_id_here
+
+# Plaid Secret (environment-specific)
+# Sandbox: Use sandbox secret (free, test data)
+# Development: Use development secret (free for 100 items, real data)
+# Production: Use production secret (paid)
+PLAID_SECRET=your_plaid_secret_here
+
+# Plaid Environment
+# Options: sandbox, development, production
+PLAID_ENV=sandbox
+
+# OAuth Redirect URI for Plaid Link
+# Must match URL configured in Plaid Dashboard
+PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+```
+
 **⚠️ Security Notes:**
-- Never commit `CLERK_SECRET_KEY` to version control
-- Use different keys for development (`sk_test_`) and production (`sk_live_`)
-- The secret key grants full API access - protect it carefully
+- Never commit `CLERK_SECRET_KEY` or `PLAID_SECRET` to version control
+- Use different keys for development and production environments
+- Plaid access tokens stored in database should be encrypted (production)
+- The secret keys grant full API access - protect them carefully
 
 **Where to Find These Values:**
-1. **JWT Public Key & Secret Key:** [Clerk Dashboard](https://dashboard.clerk.com) → API Keys
-2. **Frontend API:** Your Clerk application URL (visible in dashboard)
-3. **Webhook Secret:** Clerk Dashboard → Webhooks → Your Endpoint → Signing Secret
+1. **Clerk JWT Public Key & Secret Key:** [Clerk Dashboard](https://dashboard.clerk.com) → API Keys
+2. **Clerk Frontend API:** Your Clerk application URL (visible in dashboard)
+3. **Clerk Webhook Secret:** Clerk Dashboard → Webhooks → Your Endpoint → Signing Secret
+4. **Plaid Client ID & Secrets:** [Plaid Dashboard](https://dashboard.plaid.com) → Team Settings → Keys
 
 ## Optional Variables
 
@@ -162,6 +185,12 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1234567890abcdef...
 CLERK_FRONTEND_API=geg-61.clerk.accounts.dev
 CLERK_WEBHOOK_SECRET=whsec_1234567890abcdefghijklmnopqrstuvwxyz
 CLERK_SECRET_KEY=sk_test_1234567890abcdefghijklmnopqrstuvwxyz
+
+# Plaid Integration
+PLAID_CLIENT_ID=5fhjvjhv1c4jhvjhhtdht9c0d1e
+PLAID_SECRET=1234567890abcdef1234567890abcdef
+PLAID_ENV=sandbox
+PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
 ```
 
 ## Serverless Framework Integration
@@ -195,6 +224,12 @@ provider:
     
     # Encryption
     TOKEN_ENCRYPTION_KEY: ${env:TOKEN_ENCRYPTION_KEY}
+    
+    # Plaid
+    PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
+    PLAID_SECRET: ${env:PLAID_SECRET}
+    PLAID_ENV: ${env:PLAID_ENV}
+    PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
 ```
 
 ## AWS Systems Manager Parameter Store (Recommended)

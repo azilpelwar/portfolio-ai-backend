@@ -140,6 +140,13 @@ X-User-ID: user_abc123
 - Stores connection in `broker_connections` table
 - Saves broker user details (no hardcoded values)
 
+**Important: Token Expiry**
+- **Kite access tokens expire daily** around **7:30-8:30 AM IST**
+- Tokens are valid for one trading day only
+- **Users must reconnect daily** after market open to get a new token
+- There is **no automatic token refresh** - manual reconnection is required
+- If sync fails with 403 error, the token has likely expired and reconnection is needed
+
 ### Sync Holdings
 
 **Request:**
@@ -162,12 +169,18 @@ X-User-ID: user_abc123
 
 **What happens:**
 1. Verifies user has active Kite connection
-2. Decrypts access token from database
-3. Fetches holdings from Kite API
-4. Transforms Kite data to our schema
-5. Deletes existing Kite holdings for user
-6. Inserts new holdings into `holdings` table
-7. Updates `last_sync_at` timestamp
+2. Checks if token might be expired (tokens expire daily at 7:30-8:30 AM IST)
+3. Decrypts access token from database
+4. Fetches holdings from Kite API
+5. Transforms Kite data to our schema
+6. Deletes existing Kite holdings for user
+7. Inserts new holdings into `holdings` table
+8. Updates `last_sync_at` timestamp
+
+**Error Handling:**
+- If token expired: Returns 400 error with message to reconnect
+- If 403 error from Kite API: Token has expired, requires reconnection
+- If connection not found: Returns 400 error with message to connect first
 
 ### Data Transformation
 

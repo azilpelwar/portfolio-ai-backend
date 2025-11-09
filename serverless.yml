@@ -25,15 +25,15 @@ provider:
     REGION: ${self:provider.region}
     # PostgreSQL Database Connection
     DB_HOST: ${env:DB_HOST}
-    DB_PORT: ${env:DB_PORT, '5432'}
-    DB_NAME: ${env:DB_NAME, 'portfolio_ai'}
+    DB_PORT: ${env:DB_PORT}
+    DB_NAME: ${env:DB_NAME}
     DB_USER: ${env:DB_USER}
     DB_PASSWORD: ${env:DB_PASSWORD}
-    DB_SSL: ${env:DB_SSL, 'true'}
-    DB_POOL_MAX: ${env:DB_POOL_MAX, '20'}
-    DB_POOL_MIN: ${env:DB_POOL_MIN, '2'}
-    DB_IDLE_TIMEOUT: ${env:DB_IDLE_TIMEOUT, '30000'}
-    DB_CONNECTION_TIMEOUT: ${env:DB_CONNECTION_TIMEOUT, '10000'}
+    DB_SSL: ${env:DB_SSL}
+    DB_POOL_MAX: ${env:DB_POOL_MAX}
+    DB_POOL_MIN: ${env:DB_POOL_MIN}
+    DB_IDLE_TIMEOUT: ${env:DB_IDLE_TIMEOUT}
+    DB_CONNECTION_TIMEOUT: ${env:DB_CONNECTION_TIMEOUT}
 
   iam:
     role:
@@ -302,6 +302,32 @@ functions:
       FUNCTION_NAME: user-sync
       CLERK_WEBHOOK_SECRET: ${env:CLERK_WEBHOOK_SECRET, ''}
       CLERK_SECRET_KEY: ${env:CLERK_SECRET_KEY, ''}
+
+  # Plaid Integration for Investment Account Connections
+  plaidIntegration:
+    handler: src/functions/plaid-integration/index.handler
+    timeout: 30
+    events:
+      - http:
+          path: /plaid
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: plaid-integration
+      PLAID_CLIENT_ID: ${env:PLAID_CLIENT_ID}
+      PLAID_SECRET: ${env:PLAID_SECRET}
+      PLAID_ENV: ${env:PLAID_ENV}
+      PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
 
 
 plugins:
