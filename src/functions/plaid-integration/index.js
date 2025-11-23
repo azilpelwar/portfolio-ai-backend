@@ -530,21 +530,36 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
         [ourAccountId, symbol]
       );
       
+      const shares = parseFloat(holding.quantity) || 0;
+      const currentPrice = parseFloat(holding.institution_price) || 0;
+      const averagePrice = currentPrice; // Use current price as average for Plaid holdings
+      const totalInvested = shares * averagePrice;
+      const currentValue = shares * currentPrice;
+      const pnl = currentValue - totalInvested;
+      
       if (existingQuery.rows.length > 0) {
         // Update existing holding
         await client.query(
           `UPDATE holdings 
-           SET quantity = $1, 
+           SET shares = $1, 
                current_price = $2,
-               currency = $3,
-               company_name = $4,
+               average_price = $3,
+               currency = $4,
+               company_name = $5,
+               total_invested = $6,
+               current_value = $7,
+               pnl = $8,
                updated_at = CURRENT_TIMESTAMP
-           WHERE id = $5`,
+           WHERE id = $9`,
           [
-            holding.quantity,
-            holding.institution_price,
+            shares,
+            currentPrice,
+            averagePrice,
             holding.iso_currency_code || 'USD',
             security.name,
+            totalInvested,
+            currentValue,
+            pnl,
             existingQuery.rows[0].id,
           ]
         );
@@ -559,21 +574,26 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
         
         await client.query(
           `INSERT INTO holdings 
-           (user_id, symbol, company_name, quantity, current_price, currency, 
-            broker_source, plaid_account_id, account_name, institution_name)
+           (user_id, symbol, company_name, shares, average_price, current_price, currency, 
+            broker_source, plaid_account_id, account_name, institution_name,
+            total_invested, current_value, pnl)
            VALUES 
-           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
           [
             item.user_id,
             symbol,
             security.name,
-            holding.quantity,
-            holding.institution_price,
+            shares,
+            averagePrice,
+            currentPrice,
             holding.iso_currency_code || 'USD',
             'plaid',
             ourAccountId,
             accountName,
             item.institution_name,
+            totalInvested,
+            currentValue,
+            pnl,
           ]
         );
       }
