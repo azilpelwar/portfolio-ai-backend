@@ -3,6 +3,7 @@ const { getPool } = require('../../database/connection');
 const PlaidItems = require('../../database/models/plaidItems');
 const PlaidAccounts = require('../../database/models/plaidAccounts');
 const Holdings = require('../../database/models/holdings');
+const portfoliosModel = require('../../database/models/portfolios');
 
 // Initialize Plaid client
 const configuration = new Configuration({
@@ -24,6 +25,7 @@ const response = (statusCode, body) => ({
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Credentials': true,
     'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+    'Access-Control-Allow-Methods': 'OPTIONS,POST,GET',
   },
   body: JSON.stringify(body),
 });
@@ -51,6 +53,11 @@ const getUserIdFromToken = (event) => {
  */
 exports.handler = async (event) => {
   console.log('Plaid Integration Event:', JSON.stringify(event, null, 2));
+  
+  // Handle CORS preflight requests
+  if (event.httpMethod === 'OPTIONS') {
+    return response(200, { message: 'CORS preflight successful' });
+  }
   
   try {
     const body = JSON.parse(event.body || '{}');
@@ -230,8 +237,22 @@ async function exchangePublicToken(userId, publicToken) {
     
     await client.query('COMMIT');
     
+    // Fix 7: Improve error handling in exchangePublicToken()
     // Trigger initial holdings sync
-    await syncHoldingsForItem(accessToken, plaidItem.id, createdAccounts, client);
+    let syncResult = null;
+    try {
+      syncResult = await syncHoldingsForItem(accessToken, plaidItem.id, createdAccounts, client);
+      console.log('✅ Initial sync result:', syncResult);
+    } catch (syncError) {
+      // Log but don't fail the connection if sync fails
+      console.error('⚠️  Initial sync failed, but connection successful:', syncError.message);
+      // User can manually sync later
+      syncResult = {
+        success: false,
+        message: 'Initial sync failed, please try manual sync',
+        error: syncError.message
+      };
+    }
     
     return response(200, {
       success: true,
@@ -239,6 +260,11 @@ async function exchangePublicToken(userId, publicToken) {
       institution: institutionName,
       accounts: createdAccounts,
       message: `Connected to ${institutionName} with ${createdAccounts.length} investment account(s)`,
+      initialSync: {
+        success: syncResult?.success || false,
+        synced: syncResult?.holdingsSynced || 0,
+        message: syncResult?.message || 'Sync status unknown'
+      }
     });
     
   } catch (error) {
@@ -278,12 +304,13 @@ async function syncHoldings(userId, itemId) {
     const accounts = await PlaidAccounts.findByItemId(client, itemId);
     
     // Sync holdings
-    await syncHoldingsForItem(item.access_token, itemId, accounts, client);
+    const syncResult = await syncHoldingsForItem(item.access_token, itemId, accounts, client);
     
     return response(200, {
       success: true,
       message: `Synced holdings for ${item.institution_name}`,
       accounts_synced: accounts.length,
+      sync: syncResult
     });
     
   } catch (error) {
@@ -314,12 +341,20 @@ async function syncAllHoldings(userId) {
     }
     
     let totalAccounts = 0;
+    let totalHoldingsSynced = 0;
+    const syncResults = [];
     
     // Sync each item
     for (const item of items) {
       const accounts = await PlaidAccounts.findByItemId(client, item.id);
-      await syncHoldingsForItem(item.access_token, item.id, accounts, client);
+      const syncResult = await syncHoldingsForItem(item.access_token, item.id, accounts, client);
       totalAccounts += accounts.length;
+      totalHoldingsSynced += syncResult?.holdingsSynced || 0;
+      syncResults.push({
+        institution: item.institution_name,
+        accounts: accounts.length,
+        sync: syncResult
+      });
     }
     
     return response(200, {
@@ -327,6 +362,8 @@ async function syncAllHoldings(userId) {
       message: `Synced ${items.length} institution(s) with ${totalAccounts} account(s)`,
       items_synced: items.length,
       accounts_synced: totalAccounts,
+      total_holdings_synced: totalHoldingsSynced,
+      results: syncResults
     });
     
   } catch (error) {
@@ -412,11 +449,12 @@ async function disconnectInstitution(userId, itemId) {
     }
     
     // Delete holdings associated with accounts from this item
+    // SECURITY: Include user_id check to prevent cross-user data access
     const accounts = await PlaidAccounts.findByItemId(client, itemId);
     for (const account of accounts) {
       await client.query(
-        'DELETE FROM holdings WHERE plaid_account_id = $1',
-        [account.id]
+        'DELETE FROM holdings WHERE plaid_account_id = $1 AND user_id = $2',
+        [account.id, userId]
       );
     }
     
@@ -487,6 +525,14 @@ async function getAccountsForItem(userId, itemId) {
  */
 async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
   try {
+    // Fix 1: Add detailed logging at start
+    console.log(`🔄 Starting holdings sync for item ${plaidItemId}...`);
+    console.log(`📊 Accounts to sync:`, JSON.stringify(accounts.map(a => ({ 
+      id: a.id, 
+      plaid_account_id: a.plaid_account_id,
+      name: a.account_name 
+    }))));
+    
     // Get holdings from Plaid
     const holdingsResponse = await plaidClient.investmentsHoldingsGet({
       access_token: accessToken,
@@ -495,7 +541,48 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
     const holdings = holdingsResponse.data.holdings;
     const securities = holdingsResponse.data.securities;
     
-    console.log(`Syncing ${holdings.length} holdings across ${accounts.length} accounts`);
+    // Fix 1: Add logging after getting response
+    console.log(`📈 Plaid returned ${holdings.length} holdings and ${securities.length} securities`);
+    
+    // Fix 2: Handle empty holdings gracefully
+    if (holdings.length === 0) {
+      console.warn('⚠️  No holdings returned from Plaid');
+      console.warn('⚠️  This is normal for Sandbox mode unless using custom_user credentials');
+      
+      // Log available accounts for debugging
+      try {
+        const accountsResponse = await plaidClient.accountsGet({
+          access_token: accessToken,
+        });
+        
+        console.log('📊 Available accounts from Plaid:', 
+          JSON.stringify(accountsResponse.data.accounts.map(a => ({
+            id: a.account_id,
+            name: a.name,
+            type: a.type,
+            subtype: a.subtype,
+            mask: a.mask
+          })), null, 2)
+        );
+      } catch (accountsError) {
+        console.error('Failed to fetch accounts for debugging:', accountsError.message);
+      }
+      
+      // Update last_sync even if no holdings
+      await client.query(
+        'UPDATE plaid_items SET last_sync = CURRENT_TIMESTAMP WHERE id = $1',
+        [plaidItemId]
+      );
+      
+      return {
+        success: true,
+        message: 'No holdings found in Plaid account (common in Sandbox mode)',
+        holdingsSynced: 0,
+        holdingsSkipped: 0
+      };
+    }
+    
+    console.log(`✅ Processing ${holdings.length} holdings across ${accounts.length} accounts`);
     
     // Create map of account_id -> our DB account_id
     const accountMap = {};
@@ -512,91 +599,116 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
     // Get the item to access user_id
     const item = await PlaidItems.findById(client, plaidItemId);
     
+    // Get or create default portfolio for user (required for holdings)
+    const portfolio = await portfoliosModel.getOrCreateDefaultPortfolio(item.user_id);
+    
+    // Fix 3: Add sync statistics tracking
+    let syncedCount = 0;
+    let skippedCount = 0;
+    let updatedCount = 0;
+    let insertedCount = 0;
+    
     // Process each holding
     for (const holding of holdings) {
       const ourAccountId = accountMap[holding.account_id];
-      if (!ourAccountId) continue; // Skip non-investment accounts
+      if (!ourAccountId) {
+        // Fix 4: Add holding-level logging
+        console.warn(`⚠️  Skipping holding - no matching account for ${holding.account_id}`);
+        skippedCount++;
+        continue;
+      }
       
       const security = securityMap[holding.security_id];
-      if (!security) continue;
+      if (!security) {
+        // Fix 4: Add holding-level logging
+        console.warn(`⚠️  Skipping holding - no security info for ${holding.security_id}`);
+        skippedCount++;
+        continue;
+      }
       
       const symbol = security.ticker_symbol;
-      if (!symbol) continue; // Skip holdings without ticker
+      if (!symbol) {
+        // Fix 4: Add holding-level logging
+        console.warn(`⚠️  Skipping holding - no ticker symbol for ${security.name}`);
+        skippedCount++;
+        continue;
+      }
       
-      // Check if holding already exists
-      const existingQuery = await client.query(
-        `SELECT id FROM holdings 
-         WHERE plaid_account_id = $1 AND symbol = $2 AND broker_source = 'plaid'`,
-        [ourAccountId, symbol]
-      );
-      
+      // Fix 4: Add holding-level logging
       const shares = parseFloat(holding.quantity) || 0;
+      console.log(`  💼 Processing: ${symbol} (${shares} shares)`);
+      
       const currentPrice = parseFloat(holding.institution_price) || 0;
       const averagePrice = currentPrice; // Use current price as average for Plaid holdings
       const totalInvested = shares * averagePrice;
       const currentValue = shares * currentPrice;
       const pnl = currentValue - totalInvested;
       
-      if (existingQuery.rows.length > 0) {
-        // Update existing holding
-        await client.query(
-          `UPDATE holdings 
-           SET shares = $1, 
-               current_price = $2,
-               average_price = $3,
-               currency = $4,
-               company_name = $5,
-               total_invested = $6,
-               current_value = $7,
-               pnl = $8,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = $9`,
-          [
-            shares,
-            currentPrice,
-            averagePrice,
-            holding.iso_currency_code || 'USD',
-            security.name,
-            totalInvested,
-            currentValue,
-            pnl,
-            existingQuery.rows[0].id,
-          ]
-        );
+      // Get account name from plaid_accounts
+      const accountInfo = await client.query(
+        'SELECT account_name FROM plaid_accounts WHERE id = $1',
+        [ourAccountId]
+      );
+      
+      const accountName = accountInfo.rows[0]?.account_name || 'Unknown Account';
+      
+      // Use atomic UPSERT to prevent duplicates and race conditions
+      // This uses the unique index: (user_id, symbol, plaid_account_id, broker_source)
+      // WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid'
+      // FIXED: Added portfolio_id to INSERT
+      const upsertResult = await client.query(
+        `INSERT INTO holdings 
+         (user_id, portfolio_id, symbol, company_name, shares, average_price, current_price, currency, 
+          broker_source, plaid_account_id, account_name, institution_name,
+          total_invested, current_value, pnl)
+         VALUES 
+         ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (user_id, symbol, plaid_account_id, broker_source) 
+         WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid'
+         DO UPDATE SET
+           shares = EXCLUDED.shares,
+           current_price = EXCLUDED.current_price,
+           average_price = EXCLUDED.average_price,
+           currency = EXCLUDED.currency,
+           company_name = EXCLUDED.company_name,
+           total_invested = EXCLUDED.total_invested,
+           current_value = EXCLUDED.current_value,
+           pnl = EXCLUDED.pnl,
+           account_name = EXCLUDED.account_name,
+           institution_name = EXCLUDED.institution_name,
+           portfolio_id = EXCLUDED.portfolio_id,
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING id, (xmax = 0) AS inserted`,
+        [
+          item.user_id,
+          portfolio.id,
+          symbol,
+          security.name,
+          shares,
+          averagePrice,
+          currentPrice,
+          holding.iso_currency_code || 'USD',
+          'plaid',
+          ourAccountId,
+          accountName,
+          item.institution_name,
+          totalInvested,
+          currentValue,
+          pnl,
+        ]
+      );
+      
+      // Check if it was an insert or update using xmax system column
+      // xmax = 0 means it was an INSERT, xmax > 0 means it was an UPDATE
+      const wasInserted = upsertResult.rows[0]?.inserted;
+      if (wasInserted) {
+        insertedCount++;
+        console.log(`  ✅ Inserted ${symbol}`);
       } else {
-        // Insert new holding - get account name from plaid_accounts
-        const accountInfo = await client.query(
-          'SELECT account_name FROM plaid_accounts WHERE id = $1',
-          [ourAccountId]
-        );
-        
-        const accountName = accountInfo.rows[0]?.account_name || 'Unknown Account';
-        
-        await client.query(
-          `INSERT INTO holdings 
-           (user_id, symbol, company_name, shares, average_price, current_price, currency, 
-            broker_source, plaid_account_id, account_name, institution_name,
-            total_invested, current_value, pnl)
-           VALUES 
-           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-          [
-            item.user_id,
-            symbol,
-            security.name,
-            shares,
-            averagePrice,
-            currentPrice,
-            holding.iso_currency_code || 'USD',
-            'plaid',
-            ourAccountId,
-            accountName,
-            item.institution_name,
-            totalInvested,
-            currentValue,
-            pnl,
-          ]
-        );
+        updatedCount++;
+        console.log(`  ✅ Updated ${symbol}`);
       }
+      syncedCount++;
     }
     
     // Update last_sync timestamp
@@ -605,15 +717,35 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
       [plaidItemId]
     );
     
-    console.log(`Successfully synced holdings for item ${plaidItemId}`);
+    // Fix 5: Add summary logging and return stats
+    console.log(`✅ Sync complete for item ${plaidItemId}:`, {
+      total: holdings.length,
+      synced: syncedCount,
+      updated: updatedCount,
+      inserted: insertedCount,
+      skipped: skippedCount
+    });
+    
+    return {
+      success: true,
+      holdingsSynced: syncedCount,
+      holdingsUpdated: updatedCount,
+      holdingsInserted: insertedCount,
+      holdingsSkipped: skippedCount
+    };
     
   } catch (error) {
-    console.error('Sync holdings for item error:', JSON.stringify({
+    // Fix 6: Improve error handling in catch block
+    console.error('❌ Sync holdings for item error:', {
+      itemId: plaidItemId,
       message: error.message,
       status: error.response?.status,
       plaidError: error.response?.data?.error_code,
-      plaidMessage: error.response?.data?.error_message
-    }, null, 2));
+      plaidMessage: error.response?.data?.error_message,
+      stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
+    });
+    
+    // CRITICAL: Re-throw so calling function knows sync failed
     throw new Error(`Failed to sync holdings: ${error.response?.data?.error_message || error.message}`);
   }
 }

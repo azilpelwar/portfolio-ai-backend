@@ -100,7 +100,7 @@ function validateHoldingData(holdingData) {
 function transformHoldingToAPI(holding) {
     if (!holding) return null;
     
-    return {
+    const result = {
         userId: holding.user_id,
         symbol: holding.symbol,
         shares: parseFloat(holding.shares),
@@ -124,6 +124,21 @@ function transformHoldingToAPI(holding) {
         dayChange: holding.day_change ? parseFloat(holding.day_change) : null,
         dayChangePercent: holding.day_change_percent ? parseFloat(holding.day_change_percent) : null
     };
+    
+    // Add Plaid account information if available
+    if (holding.broker_source === 'plaid') {
+        if (holding.account_name) {
+            result.accountName = holding.account_name;
+        }
+        if (holding.institution_name) {
+            result.institutionName = holding.institution_name;
+        }
+        if (holding.plaid_account_id) {
+            result.plaidAccountId = holding.plaid_account_id;
+        }
+    }
+    
+    return result;
 }
 
 /**
@@ -327,7 +342,7 @@ async function updateHolding(userId, symbol, updateData) {
         if (updateData.tags !== undefined) dbUpdates.tags = updateData.tags;
         if (updateData.broker !== undefined) dbUpdates.broker_source = updateData.broker;
         
-        const updatedHolding = await holdingsModel.updateHolding(currentHolding.id, dbUpdates);
+        const updatedHolding = await holdingsModel.updateHolding(userId, currentHolding.id, dbUpdates);
         
         console.log(`Holding updated: ${symbol} for user ${userId}`);
         return transformHoldingToAPI(updatedHolding);

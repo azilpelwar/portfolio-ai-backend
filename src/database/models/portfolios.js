@@ -28,12 +28,13 @@ async function createPortfolio(userId, portfolioData) {
 
 /**
  * Get portfolio by ID
+ * @param {string} userId - User ID (required for security)
  * @param {number} portfolioId - Portfolio ID
  * @returns {Promise<Object|null>} - Portfolio object or null
  */
-async function getPortfolioById(portfolioId) {
-    const query = 'SELECT * FROM portfolios WHERE id = $1';
-    return await db.queryOne(query, [portfolioId]);
+async function getPortfolioById(userId, portfolioId) {
+    const query = 'SELECT * FROM portfolios WHERE id = $1 AND user_id = $2';
+    return await db.queryOne(query, [portfolioId, userId]);
 }
 
 /**
@@ -73,11 +74,12 @@ async function getOrCreateDefaultPortfolio(userId) {
 
 /**
  * Update portfolio
+ * @param {string} userId - User ID (required for security)
  * @param {number} portfolioId - Portfolio ID
  * @param {Object} updates - Fields to update
  * @returns {Promise<Object|null>} - Updated portfolio or null
  */
-async function updatePortfolio(portfolioId, updates) {
+async function updatePortfolio(userId, portfolioId, updates) {
     const allowedFields = ['name', 'description'];
     const setClause = [];
     const values = [];
@@ -92,14 +94,14 @@ async function updatePortfolio(portfolioId, updates) {
     });
     
     if (setClause.length === 0) {
-        return await getPortfolioById(portfolioId);
+        return await getPortfolioById(userId, portfolioId);
     }
     
-    values.push(portfolioId);
+    values.push(portfolioId, userId);
     const query = `
         UPDATE portfolios
         SET ${setClause.join(', ')}, updated_at = CURRENT_TIMESTAMP
-        WHERE id = $${paramIndex}
+        WHERE id = $${paramIndex} AND user_id = $${paramIndex + 1}
         RETURNING *
     `;
     
@@ -108,21 +110,23 @@ async function updatePortfolio(portfolioId, updates) {
 
 /**
  * Delete portfolio
+ * @param {string} userId - User ID (required for security)
  * @param {number} portfolioId - Portfolio ID
  * @returns {Promise<boolean>} - True if deleted
  */
-async function deletePortfolio(portfolioId) {
-    const query = 'DELETE FROM portfolios WHERE id = $1 RETURNING *';
-    const result = await db.queryOne(query, [portfolioId]);
+async function deletePortfolio(userId, portfolioId) {
+    const query = 'DELETE FROM portfolios WHERE id = $1 AND user_id = $2 RETURNING *';
+    const result = await db.queryOne(query, [portfolioId, userId]);
     return result !== null;
 }
 
 /**
  * Get portfolio with holdings count
+ * @param {string} userId - User ID (required for security)
  * @param {number} portfolioId - Portfolio ID
  * @returns {Promise<Object|null>} - Portfolio with holdings count
  */
-async function getPortfolioWithStats(portfolioId) {
+async function getPortfolioWithStats(userId, portfolioId) {
     const query = `
         SELECT 
             p.*,
@@ -131,12 +135,12 @@ async function getPortfolioWithStats(portfolioId) {
             SUM(h.current_value) as total_value,
             SUM(h.pnl) as total_pnl
         FROM portfolios p
-        LEFT JOIN holdings h ON h.portfolio_id = p.id
-        WHERE p.id = $1
+        LEFT JOIN holdings h ON h.portfolio_id = p.id AND h.user_id = p.user_id
+        WHERE p.id = $1 AND p.user_id = $2
         GROUP BY p.id
     `;
     
-    return await db.queryOne(query, [portfolioId]);
+    return await db.queryOne(query, [portfolioId, userId]);
 }
 
 /**

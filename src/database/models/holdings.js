@@ -69,12 +69,13 @@ async function createHolding(userId, holdingData) {
 
 /**
  * Get holding by ID
+ * @param {string} userId - User ID (required for security)
  * @param {number} holdingId - Holding ID
  * @returns {Promise<Object|null>} - Holding object or null
  */
-async function getHoldingById(holdingId) {
-    const query = 'SELECT * FROM holdings WHERE id = $1';
-    return await db.queryOne(query, [holdingId]);
+async function getHoldingById(userId, holdingId) {
+    const query = 'SELECT * FROM holdings WHERE id = $1 AND user_id = $2';
+    return await db.queryOne(query, [holdingId, userId]);
 }
 
 /**
@@ -99,10 +100,30 @@ async function getHoldingBySymbol(userId, symbol) {
  * @returns {Promise<Array>} - Array of holdings
  */
 async function getUserHoldings(userId) {
+    // Use DISTINCT ON to get only the most recent holding for each unique combination
+    // For Plaid: (user_id, symbol, plaid_account_id)
+    // For Manual/Kite: (user_id, symbol, broker_source)
     const query = `
-        SELECT * FROM holdings
-        WHERE user_id = $1 AND shares > 0
-        ORDER BY symbol ASC
+        SELECT DISTINCT ON (
+            h.user_id, 
+            h.symbol, 
+            COALESCE(h.plaid_account_id, -1), 
+            h.broker_source
+        )
+            h.*,
+            pa.account_name,
+            pi.institution_name
+        FROM holdings h
+        LEFT JOIN plaid_accounts pa ON h.plaid_account_id = pa.id
+        LEFT JOIN plaid_items pi ON pa.plaid_item_id = pi.id
+        WHERE h.user_id = $1 AND h.shares > 0
+        ORDER BY 
+            h.user_id, 
+            h.symbol, 
+            COALESCE(h.plaid_account_id, -1), 
+            h.broker_source,
+            h.updated_at DESC,
+            h.created_at DESC
     `;
     
     return await db.queryRows(query, [userId]);
@@ -110,26 +131,29 @@ async function getUserHoldings(userId) {
 
 /**
  * Get holdings for a portfolio
+ * @param {string} userId - User ID (required for security)
  * @param {number} portfolioId - Portfolio ID
  * @returns {Promise<Array>} - Array of holdings
  */
-async function getPortfolioHoldings(portfolioId) {
+async function getPortfolioHoldings(userId, portfolioId) {
     const query = `
-        SELECT * FROM holdings
-        WHERE portfolio_id = $1 AND shares > 0
-        ORDER BY symbol ASC
+        SELECT h.* FROM holdings h
+        INNER JOIN portfolios p ON h.portfolio_id = p.id
+        WHERE h.portfolio_id = $1 AND h.user_id = $2 AND p.user_id = $2 AND h.shares > 0
+        ORDER BY h.symbol ASC
     `;
     
-    return await db.queryRows(query, [portfolioId]);
+    return await db.queryRows(query, [portfolioId, userId]);
 }
 
 /**
  * Update holding
+ * @param {string} userId - User ID (required for security)
  * @param {number} holdingId - Holding ID
  * @param {Object} updates - Fields to update
  * @returns {Promise<Object|null>} - Updated holding or null
  */
-async function updateHolding(holdingId, updates) {
+async function updateHolding(userId, holdingId, updates) {
     const allowedFields = [
         'shares', 'average_price', 'current_price', 'company_name',
         'broker_source', 'broker_account_id', 'instrument_token', 
@@ -157,7 +181,7 @@ async function updateHolding(holdingId, updates) {
     });
     
     if (setClause.length === 0) {
-        return await getHoldingById(holdingId);
+        return await getHoldingById(userId, holdingId);
     }
     
     // Add recalculation of derived fields if needed
@@ -167,11 +191,11 @@ async function updateHolding(holdingId, updates) {
         setClause.push(`pnl = (shares * COALESCE(current_price, average_price)) - (shares * average_price)`);
     }
     
-    values.push(holdingId);
+    values.push(holdingId, userId);
     const query = `
         UPDATE holdings
         SET ${setClause.join(', ')}, updated_at = CURRENT_TIMESTAMP
-        WHERE id = $${paramIndex}
+        WHERE id = $${paramIndex} AND user_id = $${paramIndex + 1}
         RETURNING *
     `;
     
@@ -190,17 +214,18 @@ async function updateHoldingBySymbol(userId, symbol, updates) {
     if (!holding) {
         return null;
     }
-    return await updateHolding(holding.id, updates);
+    return await updateHolding(userId, holding.id, updates);
 }
 
 /**
  * Delete holding
+ * @param {string} userId - User ID (required for security)
  * @param {number} holdingId - Holding ID
  * @returns {Promise<boolean>} - True if deleted
  */
-async function deleteHolding(holdingId) {
-    const query = 'DELETE FROM holdings WHERE id = $1 RETURNING *';
-    const result = await db.queryOne(query, [holdingId]);
+async function deleteHolding(userId, holdingId) {
+    const query = 'DELETE FROM holdings WHERE id = $1 AND user_id = $2 RETURNING *';
+    const result = await db.queryOne(query, [holdingId, userId]);
     return result !== null;
 }
 
@@ -282,10 +307,11 @@ async function getPortfolioSummary(userId) {
 
 /**
  * Update current prices for holdings
+ * @param {string} userId - User ID (required for security)
  * @param {Array} priceUpdates - Array of {symbol, price} objects
  * @returns {Promise<number>} - Number of updated holdings
  */
-async function updateCurrentPrices(priceUpdates) {
+async function updateCurrentPrices(userId, priceUpdates) {
     let updatedCount = 0;
     
     for (const { symbol, price } of priceUpdates) {
@@ -296,10 +322,10 @@ async function updateCurrentPrices(priceUpdates) {
                 current_value = shares * $1,
                 pnl = (shares * $1) - total_invested,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE symbol = $2 AND shares > 0
+            WHERE user_id = $2 AND symbol = $3 AND shares > 0
         `;
         
-        const result = await db.query(query, [price, symbol.toUpperCase()]);
+        const result = await db.query(query, [price, userId, symbol.toUpperCase()]);
         updatedCount += result.rowCount;
     }
     

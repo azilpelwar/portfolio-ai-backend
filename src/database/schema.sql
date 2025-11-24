@@ -228,16 +228,27 @@ CREATE TRIGGER update_plaid_accounts_updated_at BEFORE UPDATE ON plaid_accounts
 -- UNIQUE CONSTRAINTS
 -- ============================================================================
 
+-- IMPORTANT: Drop any old constraints that might prevent multi-account holdings
+-- The old constraint 'holdings_user_id_symbol_broker_source_key' doesn't include
+-- plaid_account_id, which prevents the same symbol from appearing in different
+-- Plaid accounts (e.g., AAPL in both IRA and 401k accounts).
+ALTER TABLE holdings DROP CONSTRAINT IF EXISTS holdings_user_id_symbol_broker_source_key;
+ALTER TABLE holdings DROP CONSTRAINT IF EXISTS holdings_user_id_symbol_key;
+ALTER TABLE holdings DROP CONSTRAINT IF EXISTS unique_user_symbol;
+
 -- Holdings: Allow same stock in different accounts
--- For Plaid holdings: user_id + symbol + plaid_account_id must be unique
--- For Kite/manual holdings: user_id + symbol + broker_source must be unique
+-- For Plaid holdings: user_id + symbol + plaid_account_id + broker_source must be unique
+--   This allows the same symbol (e.g., AAPL) in different Plaid accounts
+--   But prevents duplicates within the same account
+-- For Manual/Kite holdings: user_id + symbol + broker_source must be unique
+--   This prevents duplicate symbols from the same broker source
 CREATE UNIQUE INDEX idx_holdings_unique_plaid 
-ON holdings (user_id, symbol, plaid_account_id) 
+ON holdings (user_id, symbol, plaid_account_id, broker_source) 
 WHERE plaid_account_id IS NOT NULL AND broker_source = 'plaid';
 
-CREATE UNIQUE INDEX idx_holdings_unique_kite 
+CREATE UNIQUE INDEX idx_holdings_unique_manual 
 ON holdings (user_id, symbol, broker_source) 
-WHERE plaid_account_id IS NULL AND broker_source IN ('kite', 'manual', 'questrade', 'wealthsimple');
+WHERE plaid_account_id IS NULL;
 
 -- ============================================================================
 -- SCHEMA COMPLETE - No sample data included
