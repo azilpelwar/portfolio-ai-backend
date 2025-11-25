@@ -329,6 +329,38 @@ functions:
       PLAID_ENV: ${env:PLAID_ENV}
       PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
 
+  # Analytics API for portfolio charts and metrics
+  analyticsApi:
+    handler: src/functions/analytics-api/index.handler
+    description: Analytics API for portfolio charts and metrics
+    events:
+      - http:
+          path: /analytics
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /analytics
+          method: options
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: analytics-api
+      NODE_ENV: ${env:NODE_ENV, 'production'}
+
 
 plugins:
   - serverless-offline
