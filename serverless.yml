@@ -34,6 +34,10 @@ provider:
     DB_POOL_MIN: ${env:DB_POOL_MIN}
     DB_IDLE_TIMEOUT: ${env:DB_IDLE_TIMEOUT}
     DB_CONNECTION_TIMEOUT: ${env:DB_CONNECTION_TIMEOUT}
+    # Gmail OAuth
+    GMAIL_CLIENT_ID: ${env:GMAIL_CLIENT_ID}
+    GMAIL_CLIENT_SECRET: ${env:GMAIL_CLIENT_SECRET}
+    GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
 
   iam:
     role:
@@ -361,9 +365,144 @@ functions:
       FUNCTION_NAME: analytics-api
       NODE_ENV: ${env:NODE_ENV, 'production'}
 
+  # Gmail OAuth Integration for Bank Transaction Tracking
+  gmailAuth:
+    handler: src/functions/gmail-auth/index.handler
+    timeout: 30
+    events:
+      - http:
+          path: /gmail/auth-url
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/callback
+          method: get
+          # No authorizer - callback from Google OAuth
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+            allowCredentials: false
+      - http:
+          path: /gmail/status
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /gmail/disconnect
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: gmail-auth
+      GMAIL_CLIENT_ID: ${env:GMAIL_CLIENT_ID}
+      GMAIL_CLIENT_SECRET: ${env:GMAIL_CLIENT_SECRET}
+      GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
+      FRONTEND_URL: ${env:FRONTEND_URL, 'http://localhost:3000'}
+
+  # Email Transaction Parser for Bank Transactions
+  emailTransactionParser:
+    handler: src/functions/email-transaction-parser/index.handler
+    timeout: 60
+    events:
+      - http:
+          path: /bank/sync
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /bank/transactions
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /bank/accounts
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: email-transaction-parser
+
 
 plugins:
   - serverless-offline
+
+# CORS on 4xx/5xx so browser can read error body (e.g. 403 from authorizer)
+resources:
+  Resources:
+    GatewayResponseDefault4XX:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        ResponseType: DEFAULT_4XX
+        RestApiId:
+          Ref: ApiGatewayRestApi
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    GatewayResponseDefault5XX:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        ResponseType: DEFAULT_5XX
+        RestApiId:
+          Ref: ApiGatewayRestApi
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
 
 custom:
   serverless-offline:

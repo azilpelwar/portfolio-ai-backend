@@ -1,13 +1,12 @@
 /**
- * Clerk JWT Lambda Authorizer
- * 
- * Validates Clerk JWT tokens and generates AWS IAM policies
- * Extracts user information and passes to Lambda functions via context
- * Validates user email and checks database for user existence
+ * Clerk JWT Lambda Authorizer (stateless)
+ *
+ * Validates Clerk JWT tokens (signature, expiry, issuer) and generates AWS IAM policies.
+ * Extracts user information from the token and passes to Lambda functions via context.
+ * No DB check: user existence is assumed after login; token validity is sufficient for auth.
  */
 
 const jwt = require('jsonwebtoken');
-const usersModel = require('../../database/models/users');
 
 // Clerk configuration from environment
 const CLERK_JWT_PUBLIC_KEY = process.env.CLERK_JWT_PUBLIC_KEY;
@@ -21,13 +20,25 @@ exports.handler = async (event) => {
     console.log('Clerk Authorizer invoked for:', event.methodArn);
     
     try {
-        // Extract token from Authorization header
-        const authHeader = event.authorizationToken || 
-                          event.headers?.Authorization || 
+        // Extract token: API Gateway may pass as authorizationToken or in headers (casing can vary)
+        let authHeader = event.authorizationToken ||
+                          event.headers?.Authorization ||
                           event.headers?.authorization;
-        
+        if (!authHeader && event.headers && typeof event.headers === 'object') {
+            const key = Object.keys(event.headers).find((k) => k.toLowerCase() === 'authorization');
+            if (key) authHeader = event.headers[key];
+        }
+        if (!authHeader && event.multiValueHeaders && event.multiValueHeaders.Authorization) {
+            authHeader = Array.isArray(event.multiValueHeaders.Authorization)
+                ? event.multiValueHeaders.Authorization[0]
+                : event.multiValueHeaders.Authorization;
+        }
+
         if (!authHeader) {
-            console.warn('No authorization header provided');
+            console.warn('No authorization header provided', {
+                hasAuthorizationToken: !!event.authorizationToken,
+                headerKeys: event.headers ? Object.keys(event.headers) : []
+            });
             throw new Error('No authorization token provided');
         }
         
@@ -78,31 +89,8 @@ exports.handler = async (event) => {
             email: email || '(not provided)',
             name
         });
-        
-        // VALIDATE USER EXISTS IN DATABASE
-        try {
-            const user = await usersModel.getUserById(userId);
-            
-            if (!user) {
-                console.error('User not found in database:', userId);
-                console.error('User may not have completed signup webhook');
-                console.warn('This could be a timing issue - webhook may be processing');
-                throw new Error('Unauthorized - User not found');
-            }
-            
-            console.log('User verified in database:', user.user_id);
-            
-        } catch (dbError) {
-            if (dbError.message.includes('Unauthorized')) {
-                // Re-throw authorization errors
-                throw dbError;
-            }
-            console.error('Database error during authorization:', dbError.message);
-            console.error('Denying access due to database error');
-            throw new Error('Unauthorized - Database error');
-        }
-        
-        // Generate allow policy with user context
+
+        // Generate allow policy with user context (no DB check; token validity is sufficient)
         return generatePolicy(userId, 'Allow', event.methodArn, {
             userId,
             email: email || '',
@@ -139,16 +127,7 @@ exports.handler = async (event) => {
             console.error('JWT token not yet valid');
             return generatePolicy('unauthorized', 'Deny', event.methodArn);
         }
-        
-        // Log database-related errors specifically
-        if (error.message.includes('User not found') || error.message.includes('Unauthorized')) {
-            console.error('Database/user validation error:', error.message);
-            console.error('This usually means:');
-            console.error('1. User does not exist in database');
-            console.error('2. User webhook has not been processed yet');
-            console.error('3. User was deleted from database');
-        }
-        
+
         // For configuration errors or other issues, deny access
         return generatePolicy('unauthorized', 'Deny', event.methodArn);
     }

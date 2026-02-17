@@ -36,9 +36,15 @@
 -- DROP TABLES (for clean migration)
 -- ============================================================================
 
+DROP TABLE IF EXISTS bank_transactions CASCADE;
+DROP TABLE IF EXISTS bank_accounts CASCADE;
+DROP TABLE IF EXISTS gmail_connections CASCADE;
+DROP TABLE IF EXISTS bank_email_patterns CASCADE;
 DROP TABLE IF EXISTS broker_connections CASCADE;
 DROP TABLE IF EXISTS holdings CASCADE;
 DROP TABLE IF EXISTS portfolios CASCADE;
+DROP TABLE IF EXISTS plaid_accounts CASCADE;
+DROP TABLE IF EXISTS plaid_items CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
 
 -- ============================================================================
@@ -173,6 +179,74 @@ CREATE TABLE broker_connections (
     UNIQUE(user_id, broker_type)
 );
 
+-- Bank Accounts table (for email-based and other bank integrations)
+CREATE TABLE bank_accounts (
+    id VARCHAR(50) PRIMARY KEY,
+    user_id VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    bank_name VARCHAR(255) NOT NULL,
+    account_type VARCHAR(50) NOT NULL,  -- 'checking', 'savings', 'credit_card'
+    account_number_last4 VARCHAR(4),  -- Last 4 digits for display
+    currency VARCHAR(3) NOT NULL,  -- USD, CAD, INR
+    current_balance DECIMAL(15, 2),
+    source VARCHAR(50) NOT NULL,  -- 'email', 'plaid', 'manual'
+    source_metadata JSONB,  -- Gmail label ID, Plaid account ID, etc.
+    is_active BOOLEAN DEFAULT true,
+    last_synced TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Bank Transactions table
+CREATE TABLE bank_transactions (
+    id VARCHAR(50) PRIMARY KEY,
+    bank_account_id VARCHAR(50) NOT NULL REFERENCES bank_accounts(id) ON DELETE CASCADE,
+    user_id VARCHAR(255) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    transaction_date DATE NOT NULL,
+    description TEXT,
+    amount DECIMAL(15, 2) NOT NULL,
+    transaction_type VARCHAR(20) NOT NULL,  -- 'credit', 'debit'
+    category VARCHAR(100),  -- 'groceries', 'salary', 'transfer', etc.
+    balance_after DECIMAL(15, 2),
+    source_email_id VARCHAR(255),  -- Gmail message ID
+    raw_text TEXT,  -- Original email text for debugging
+    confidence_score DECIMAL(3, 2),  -- AI extraction confidence (0.00-1.00)
+    is_duplicate BOOLEAN DEFAULT false,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Gmail Connections table (for Gmail OAuth integration)
+CREATE TABLE gmail_connections (
+    id VARCHAR(255) PRIMARY KEY,
+    user_id VARCHAR(255) NOT NULL UNIQUE REFERENCES users(user_id) ON DELETE CASCADE,
+    email_address VARCHAR(255) NOT NULL,
+    access_token TEXT NOT NULL,
+    refresh_token TEXT NOT NULL,
+    token_expiry TIMESTAMP NOT NULL,
+    is_active BOOLEAN DEFAULT true,
+    last_sync TIMESTAMP,
+    sync_status VARCHAR(50),  -- 'active', 'error', 'revoked'
+    error_message TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Bank Email Patterns table (for different bank email formats)
+CREATE TABLE bank_email_patterns (
+    id VARCHAR(255) PRIMARY KEY,
+    bank_name VARCHAR(255) NOT NULL,
+    country VARCHAR(3) NOT NULL,  -- ISO country code
+    sender_email VARCHAR(255) NOT NULL,
+    subject_pattern VARCHAR(500),  -- Regex pattern for subject
+    date_pattern VARCHAR(500),  -- Regex for date extraction
+    amount_pattern VARCHAR(500),  -- Regex for amount extraction
+    balance_pattern VARCHAR(500),  -- Regex for balance extraction
+    transaction_type_indicators JSONB,  -- {"credit": ["credited", "received"], "debit": ["debited", "withdrawn"]}
+    is_active BOOLEAN DEFAULT true,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ============================================================================
 -- INDEXES FOR PERFORMANCE
 -- ============================================================================
@@ -191,6 +265,13 @@ CREATE INDEX idx_plaid_items_plaid_item_id ON plaid_items(plaid_item_id);
 CREATE INDEX idx_plaid_accounts_item_id ON plaid_accounts(plaid_item_id);
 CREATE INDEX idx_plaid_accounts_plaid_account_id ON plaid_accounts(plaid_account_id);
 CREATE INDEX idx_plaid_accounts_is_active ON plaid_accounts(is_active);
+CREATE INDEX idx_bank_accounts_user ON bank_accounts(user_id);
+CREATE INDEX idx_bank_accounts_source ON bank_accounts(user_id, source);
+CREATE INDEX idx_transactions_account ON bank_transactions(bank_account_id, transaction_date DESC);
+CREATE INDEX idx_transactions_user ON bank_transactions(user_id, transaction_date DESC);
+CREATE INDEX idx_transactions_email ON bank_transactions(source_email_id);
+CREATE INDEX idx_gmail_user ON gmail_connections(user_id);
+CREATE INDEX idx_patterns_bank ON bank_email_patterns(bank_name, country);
 
 -- ============================================================================
 -- TRIGGERS FOR UPDATED_AT TIMESTAMPS
@@ -222,6 +303,18 @@ CREATE TRIGGER update_plaid_items_updated_at BEFORE UPDATE ON plaid_items
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER update_plaid_accounts_updated_at BEFORE UPDATE ON plaid_accounts
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_bank_accounts_updated_at BEFORE UPDATE ON bank_accounts
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_bank_transactions_updated_at BEFORE UPDATE ON bank_transactions
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_gmail_connections_updated_at BEFORE UPDATE ON gmail_connections
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_bank_email_patterns_updated_at BEFORE UPDATE ON bank_email_patterns
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 -- ============================================================================
@@ -355,6 +448,10 @@ COMMENT ON TABLE holdings IS 'Current stock holdings in portfolios';
 COMMENT ON TABLE broker_connections IS 'Connected broker accounts (Kite, Questrade, etc.)';
 COMMENT ON TABLE plaid_items IS 'Stores Plaid Item connections - one row per financial institution';
 COMMENT ON TABLE plaid_accounts IS 'Stores individual accounts within each Plaid Item';
+COMMENT ON TABLE bank_accounts IS 'Bank accounts from email integration, Plaid, or manual entry';
+COMMENT ON TABLE bank_transactions IS 'Bank transactions extracted from emails or other sources';
+COMMENT ON TABLE gmail_connections IS 'Gmail OAuth connections for email-based transaction tracking';
+COMMENT ON TABLE bank_email_patterns IS 'Email patterns for recognizing bank transaction emails';
 
 COMMENT ON COLUMN holdings.total_invested IS 'Total amount invested (shares * average_price)';
 COMMENT ON COLUMN holdings.current_value IS 'Current value of holding (shares * current_price)';
@@ -371,6 +468,13 @@ COMMENT ON COLUMN plaid_items.last_sync IS 'Timestamp of last successful holding
 COMMENT ON COLUMN plaid_accounts.plaid_account_id IS 'Unique Account ID from Plaid API';
 COMMENT ON COLUMN plaid_accounts.account_type IS 'Type of account: brokerage, ira, 401k, etc.';
 COMMENT ON COLUMN plaid_accounts.mask IS 'Last 4 digits of account number for display';
+COMMENT ON COLUMN bank_accounts.source IS 'Source of account: email (Gmail), plaid, or manual';
+COMMENT ON COLUMN bank_accounts.source_metadata IS 'JSON metadata: Gmail label ID, Plaid account ID, etc.';
+COMMENT ON COLUMN bank_transactions.source_email_id IS 'Gmail message ID for deduplication';
+COMMENT ON COLUMN bank_transactions.confidence_score IS 'AI extraction confidence (0.00-1.00)';
+COMMENT ON COLUMN bank_transactions.transaction_type IS 'Type: credit (money received) or debit (money spent)';
+COMMENT ON COLUMN gmail_connections.sync_status IS 'Connection status: active, error, revoked';
+COMMENT ON COLUMN gmail_connections.token_expiry IS 'Access token expiration timestamp';
 
 -- ============================================================================
 -- MIGRATION COMPLETE

@@ -117,6 +117,22 @@ PLAID_ENV=sandbox
 PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
 ```
 
+### Gmail OAuth Integration
+
+```bash
+# Gmail OAuth Client ID (from Google Cloud Console → APIs & Services → Credentials)
+# Format: xxxxxx.apps.googleusercontent.com
+GMAIL_CLIENT_ID=your-gmail-client-id.apps.googleusercontent.com
+
+# Gmail OAuth Client Secret
+GMAIL_CLIENT_SECRET=your-gmail-client-secret
+
+# Gmail OAuth Redirect URI
+# Must match URL configured in Google Cloud Console
+# Format: https://your-api.execute-api.us-east-1.amazonaws.com/dev/gmail/callback
+GMAIL_REDIRECT_URI=https://your-api.execute-api.us-east-1.amazonaws.com/dev/gmail/callback
+```
+
 **⚠️ Security Notes:**
 - Never commit `CLERK_SECRET_KEY` or `PLAID_SECRET` to version control
 - Use different keys for development and production environments
@@ -128,6 +144,7 @@ PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
 2. **Clerk Frontend API:** Your Clerk application URL (visible in dashboard)
 3. **Clerk Webhook Secret:** Clerk Dashboard → Webhooks → Your Endpoint → Signing Secret
 4. **Plaid Client ID & Secrets:** [Plaid Dashboard](https://dashboard.plaid.com) → Team Settings → Keys
+5. **Gmail OAuth Credentials:** [Google Cloud Console](https://console.cloud.google.com) → APIs & Services → Credentials → Create OAuth 2.0 Client ID
 
 ## Optional Variables
 
@@ -191,6 +208,11 @@ PLAID_CLIENT_ID=5fhjvjhv1c4jhvjhhtdht9c0d1e
 PLAID_SECRET=1234567890abcdef1234567890abcdef
 PLAID_ENV=sandbox
 PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
+
+# Gmail OAuth Integration
+GMAIL_CLIENT_ID=123456789-abcdefghijklmnop.apps.googleusercontent.com
+GMAIL_CLIENT_SECRET=GOCSPX-abcdefghijklmnopqrstuvwxyz
+GMAIL_REDIRECT_URI=https://abc123.execute-api.us-east-1.amazonaws.com/dev/gmail/callback
 ```
 
 ## Serverless Framework Integration
@@ -230,6 +252,11 @@ provider:
     PLAID_SECRET: ${env:PLAID_SECRET}
     PLAID_ENV: ${env:PLAID_ENV}
     PLAID_REDIRECT_URI: ${env:PLAID_REDIRECT_URI}
+    
+    # Gmail OAuth
+    GMAIL_CLIENT_ID: ${env:GMAIL_CLIENT_ID}
+    GMAIL_CLIENT_SECRET: ${env:GMAIL_CLIENT_SECRET}
+    GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
 ```
 
 ## AWS Systems Manager Parameter Store (Recommended)

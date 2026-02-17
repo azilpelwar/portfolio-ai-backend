@@ -16,6 +16,7 @@
     "@aws-sdk/client-bedrock-runtime": "^3.478.0",
     "@clerk/backend": "^1.0.0",
     "axios": "^1.6.2",
+    "googleapis": "^140.0.0",
     "joi": "^17.11.0",
     "jsonwebtoken": "^9.0.2",
     "pg": "^8.11.0",

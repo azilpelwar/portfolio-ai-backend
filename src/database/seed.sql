@@ -54,6 +54,18 @@ BEGIN
 END $$;
 
 -- ============================================================================
+-- BANK EMAIL PATTERNS (Reference Data)
+-- ============================================================================
+
+-- Insert common Indian bank patterns for email transaction recognition
+INSERT INTO bank_email_patterns (id, bank_name, country, sender_email, subject_pattern, transaction_type_indicators) VALUES
+('pattern_hdfc', 'HDFC Bank', 'IND', 'alerts@hdfcbank.net', 'Alert.*?(?:credited|debited)', '{"credit": ["credited", "received", "deposit"], "debit": ["debited", "withdrawn", "payment", "deducted"]}'),
+('pattern_icici', 'ICICI Bank', 'IND', 'emailstatement@icicibank.com', 'Transaction Alert', '{"credit": ["credited", "received"], "debit": ["debited", "paid"]}'),
+('pattern_sbi', 'SBI', 'IND', 'sbicard@sbicard.com', 'Transaction on.*SBI', '{"credit": ["credit"], "debit": ["debit", "payment"]}'),
+('pattern_axis', 'Axis Bank', 'IND', 'alerts.axisd@axisbank.com', 'Alert.*Axis Bank', '{"credit": ["credited"], "debit": ["debited"]}')
+ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================================
 -- VERIFICATION
 -- ============================================================================
 
