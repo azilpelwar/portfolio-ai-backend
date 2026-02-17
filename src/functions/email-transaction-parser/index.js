@@ -8,6 +8,7 @@ const db = require('../../database/connection');
 const GmailService = require('../gmail-auth/gmailService');
 const AIExtractor = require('./aiExtractor');
 const bankTransactionsModel = require('../../database/models/bankTransactions');
+const { validateToken } = require('../../utils/auth');
 
 /**
  * Create a standardized API response
@@ -27,19 +28,13 @@ function createResponse(statusCode, body, headers = {}) {
 }
 
 /**
- * Extract user ID from Clerk authorizer context
- * Supports both context.userId (set by our authorizer) and principalId (API Gateway / serverless-offline)
+ * Validate JWT and extract user ID
  */
 function getUserId(event) {
-  const authorizer = event.requestContext?.authorizer;
-  const clerkUserId = authorizer?.userId ?? authorizer?.principalId;
-
-  if (!clerkUserId) {
-    throw new Error('User authentication required. Please provide valid JWT token.');
-  }
-
-  console.log('Using Clerk user ID from authorizer:', clerkUserId);
-  return clerkUserId;
+  const authHeader = event.headers?.Authorization || event.headers?.authorization;
+  const user = validateToken(authHeader);
+  console.log('Authenticated user from JWT:', user.userId);
+  return user.userId;
 }
 
 /**

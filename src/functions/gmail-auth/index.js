@@ -7,6 +7,7 @@
 const { google } = require('googleapis');
 const db = require('../../database/connection');
 const usersModel = require('../../database/models/users');
+const { validateToken } = require('../../utils/auth');
 
 // Gmail OAuth Config
 const GMAIL_CLIENT_ID = process.env.GMAIL_CLIENT_ID;
@@ -37,17 +38,13 @@ function createResponse(statusCode, body, headers = {}) {
 }
 
 /**
- * Extract user ID from Clerk authorizer context
+ * Validate JWT and extract user ID
  */
 function getUserId(event) {
-  const clerkUserId = event.requestContext?.authorizer?.userId;
-  
-  if (!clerkUserId) {
-    throw new Error('User authentication required. Please provide valid JWT token.');
-  }
-  
-  console.log('Using Clerk user ID from authorizer:', clerkUserId);
-  return clerkUserId;
+  const authHeader = event.headers?.Authorization || event.headers?.authorization;
+  const user = validateToken(authHeader);
+  console.log('Authenticated user from JWT:', user.userId);
+  return user.userId;
 }
 
 /**

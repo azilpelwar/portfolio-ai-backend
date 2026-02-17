@@ -9,6 +9,7 @@ const usersModel = require('../../database/models/users');
 const portfoliosModel = require('../../database/models/portfolios');
 const holdingsModel = require('../../database/models/holdings');
 const { formatCurrency } = require('../../shared/constants/currencies');
+const { validateToken } = require('../../utils/auth');
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -36,20 +37,16 @@ function createResponse(statusCode, body, headers = {}) {
 }
 
 /**
- * Extract user ID from Clerk authorizer context
+ * Validate JWT and extract user ID
  * @param {Object} event - API Gateway event
  * @returns {string} - User ID
- * @throws {Error} If user ID is not found in authorizer context
+ * @throws {Error} If token is invalid or missing
  */
 function getUserId(event) {
-    const clerkUserId = event.requestContext?.authorizer?.userId;
-    
-    if (!clerkUserId) {
-        throw new Error('User authentication required. Please provide valid JWT token.');
-    }
-    
-    console.log('Using Clerk user ID from authorizer:', clerkUserId);
-    return clerkUserId;
+    const authHeader = event.headers?.Authorization || event.headers?.authorization;
+    const user = validateToken(authHeader);
+    console.log('Authenticated user from JWT:', user.userId);
+    return user.userId;
 }
 
 /**

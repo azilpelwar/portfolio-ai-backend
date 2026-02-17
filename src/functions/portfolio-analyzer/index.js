@@ -1,26 +1,31 @@
 const { BedrockRuntimeClient, InvokeModelCommand } = require("@aws-sdk/client-bedrock-runtime");
+const { validateToken } = require('../../utils/auth');
 
-const client = new BedrockRuntimeClient({ 
-    region: process.env.AWS_REGION || "us-east-1" 
+const client = new BedrockRuntimeClient({
+    region: process.env.AWS_REGION || "us-east-1"
 });
 
 exports.handler = async (event) => {
     console.log('Received event:', JSON.stringify(event, null, 2));
-    
-    // Extract user information from Clerk authorizer context
-    const userId = event.requestContext?.authorizer?.userId;
-    const userEmail = event.requestContext?.authorizer?.email;
-    const userName = event.requestContext?.authorizer?.name;
-    
-    console.log('Authenticated user:', { userId, userEmail, userName });
-    
-    // Require authentication for API Gateway requests
-    if (event.requestContext && !userId) {
-        return createResponse(401, {
+
+    // Validate JWT token inline
+    let user;
+    try {
+        const authHeader = event.headers?.Authorization || event.headers?.authorization;
+        user = validateToken(authHeader);
+    } catch (error) {
+        console.error('Auth error:', error.message);
+        return createResponse(error.statusCode || 401, {
             error: 'Unauthorized',
-            message: 'User authentication required'
+            message: error.message
         });
     }
+
+    const userId = user.userId;
+    const userEmail = user.email;
+    const userName = user.name;
+
+    console.log('Authenticated user:', { userId, userEmail, userName });
     
     try {
         // Handle different event sources (API Gateway, direct invoke, etc.)

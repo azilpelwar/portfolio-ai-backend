@@ -12,6 +12,7 @@ const brokersModel = require('../../database/models/brokers');
 const axios = require('axios');
 const crypto = require('crypto');
 const Joi = require('joi');
+const { validateToken } = require('../../utils/auth');
 
 // Kite Connect API configuration
 const KITE_CONFIG = {
@@ -68,20 +69,16 @@ function createResponse(statusCode, body, headers = {}) {
 }
 
 /**
- * Extract user ID from Clerk authorizer context
+ * Validate JWT and extract user ID
  * @param {Object} event - API Gateway event
  * @returns {string} - User ID
- * @throws {Error} If user ID is not found in authorizer context
+ * @throws {Error} If token is invalid or missing
  */
 function extractUserId(event) {
-    const clerkUserId = event.requestContext?.authorizer?.userId;
-    
-    if (!clerkUserId) {
-        throw new Error('User authentication required. Please provide valid JWT token.');
-    }
-    
-    console.log('Using Clerk user ID from authorizer:', clerkUserId);
-    return clerkUserId;
+    const authHeader = event.headers?.Authorization || event.headers?.authorization;
+    const user = validateToken(authHeader);
+    console.log('Authenticated user from JWT:', user.userId);
+    return user.userId;
 }
 
 /**

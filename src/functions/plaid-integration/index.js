@@ -4,6 +4,7 @@ const PlaidItems = require('../../database/models/plaidItems');
 const PlaidAccounts = require('../../database/models/plaidAccounts');
 const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
+const { validateToken } = require('../../utils/auth');
 
 // Initialize Plaid client
 const configuration = new Configuration({
@@ -30,21 +31,12 @@ const response = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-// Helper: Extract user ID from JWT token
+// Helper: Validate JWT and extract user ID
 const getUserIdFromToken = (event) => {
-  // Extract from authorizer context (set by your auth Lambda)
-  if (event.requestContext && event.requestContext.authorizer && event.requestContext.authorizer.userId) {
-    return event.requestContext.authorizer.userId;
-  }
-  
-  // Fallback: Parse JWT manually if needed
-  const authHeader = event.headers.Authorization || event.headers.authorization;
-  if (!authHeader) throw new Error('No authorization header');
-  
-  const token = authHeader.replace('Bearer ', '');
-  // Decode JWT and extract user_id
-  const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString());
-  return payload.user_id || payload.sub;
+  const authHeader = event.headers?.Authorization || event.headers?.authorization;
+  const user = validateToken(authHeader);
+  console.log('Authenticated user from JWT:', user.userId);
+  return user.userId;
 };
 
 /**
