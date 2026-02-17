@@ -57,6 +57,7 @@ functions:
   # Clerk JWT Authorizer
   clerkAuthorizer:
     handler: src/functions/authorizer/index.handler
+    provisionedConcurrency: 1
     environment:
       CLERK_JWT_PUBLIC_KEY: ${env:CLERK_JWT_PUBLIC_KEY}
       CLERK_FRONTEND_API: ${env:CLERK_FRONTEND_API}
