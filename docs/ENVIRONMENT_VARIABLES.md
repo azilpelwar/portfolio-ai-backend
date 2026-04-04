@@ -7,8 +7,8 @@ This document lists all required and optional environment variables for the Port
 ### PostgreSQL Database
 
 ```bash
-# RDS Endpoint
-DB_HOST=your-rds-endpoint.region.rds.amazonaws.com
+# EC2 Elastic IP (static - does not change on stop/start)
+DB_HOST=your-ec2-elastic-ip
 
 # Database Port (default: 5432)
 DB_PORT=5432
@@ -17,20 +17,22 @@ DB_PORT=5432
 DB_NAME=portfolio_ai
 
 # Database User
-DB_USER=postgres
+DB_USER=portfolio_user
 
 # Database Password
 DB_PASSWORD=your-secure-password
 
-# Enable SSL for RDS (set to 'true')
-DB_SSL=true
+# SSL disabled - EC2 PostgreSQL uses password auth over public internet
+DB_SSL=false
 ```
 
 ### Connection Pool Configuration
 
 ```bash
-# Maximum number of clients in the pool
-DB_POOL_MAX=20
+# Maximum connections per Lambda instance
+# Keep low (5) - multiple Lambda instances each create their own pool,
+# so total connections = DB_POOL_MAX × concurrent Lambda instances
+DB_POOL_MAX=5
 
 # Minimum number of clients in the pool
 DB_POOL_MIN=2
@@ -169,16 +171,16 @@ Create a `.env` file in your project root:
 # Portfolio AI Backend - Environment Variables
 # ============================================================================
 
-# PostgreSQL Database
-DB_HOST=portfolio-db.abc123.us-east-1.rds.amazonaws.com
+# PostgreSQL Database (EC2 - Elastic IP)
+DB_HOST=your-ec2-elastic-ip
 DB_PORT=5432
 DB_NAME=portfolio_ai
-DB_USER=postgres
-DB_PASSWORD=MySecurePassword123!
-DB_SSL=true
+DB_USER=portfolio_user
+DB_PASSWORD=your-secure-password
+DB_SSL=false
 
 # Connection Pool
-DB_POOL_MAX=20
+DB_POOL_MAX=5
 DB_POOL_MIN=2
 DB_IDLE_TIMEOUT=30000
 DB_CONNECTION_TIMEOUT=10000
@@ -302,10 +304,10 @@ For more complex secret management:
 aws secretsmanager create-secret \
   --name portfolio-ai/prod/database \
   --secret-string '{
-    "host": "your-rds-endpoint.rds.amazonaws.com",
+    "host": "your-ec2-elastic-ip",
     "port": "5432",
     "database": "portfolio_ai",
-    "username": "postgres",
+    "username": "portfolio_user",
     "password": "your-password"
   }'
 ```
@@ -346,7 +348,7 @@ console.log('All required variables are set');
 
 4. **Limit access**
    - Use IAM roles for Lambda access
-   - Restrict database access to Lambda security group
+   - EC2 admin access via AWS SSM Session Manager (port 22 closed)
 
 5. **Use AWS Secrets Manager for production**
    - Automatic rotation
@@ -366,10 +368,10 @@ Error: connect ECONNREFUSED
 ### SSL Certificate Error
 
 ```
-Error: self signed certificate
+Error: The server does not support SSL connections
 ```
 
-**Solution**: Set `DB_SSL=true` and ensure `rejectUnauthorized: false` in connection config
+**Solution**: Set `DB_SSL=false` — EC2 PostgreSQL does not use SSL by default
 
 ### Missing Environment Variable
 
@@ -389,7 +391,8 @@ Error: Invalid key length
 
 ## References
 
-- [AWS RDS Security](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.html)
+- [AWS EC2 Security Groups](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html)
+- [AWS SSM Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
 - [Serverless Variables](https://www.serverless.com/framework/docs/providers/aws/guide/variables)
 - [AWS Systems Manager Parameter Store](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html)
 - [AWS Secrets Manager](https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html)

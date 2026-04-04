@@ -22,7 +22,7 @@ const DB_CONFIG = {
     password: process.env.DB_PASSWORD || 'postgres',
     
     // Connection pool settings
-    max: parseInt(process.env.DB_POOL_MAX || '20'),
+    max: parseInt(process.env.DB_POOL_MAX || '5'),
     min: parseInt(process.env.DB_POOL_MIN || '2'),
     idleTimeoutMillis: parseInt(process.env.DB_IDLE_TIMEOUT || '30000'),
     connectionTimeoutMillis: parseInt(process.env.DB_CONNECTION_TIMEOUT || '10000'),

@@ -11,13 +11,13 @@ AI-powered portfolio manager backend with AWS services and PostgreSQL database.
 - **Real-time Sync**: Automatic portfolio synchronization from brokers
 - **AI Analysis**: Portfolio insights using AWS Bedrock (Claude)
 - **Secure**: Clerk JWT authentication, encrypted broker credentials
-- **Scalable**: PostgreSQL RDS with connection pooling
+- **Scalable**: PostgreSQL on EC2 with connection pooling
 
 ## 📋 Tech Stack
 
 - **Runtime**: Node.js 18+
-- **Database**: PostgreSQL 15+ (AWS RDS)
-- **Cloud**: AWS Lambda, API Gateway, RDS
+- **Database**: PostgreSQL 15+ (EC2 t4g.micro, Elastic IP)
+- **Cloud**: AWS Lambda, API Gateway, EC2
 - **Framework**: Serverless Framework
 - **Authentication**: Clerk JWT
 - **Financial Data**: Plaid (1000+ institutions)
@@ -47,7 +47,7 @@ AI-powered portfolio manager backend with AWS services and PostgreSQL database.
                       │
                ┌──────▼──────┐
                │ PostgreSQL  │
-               │  (AWS RDS)  │
+               │  (EC2 t4g)  │
                └─────────────┘
 ```
 
@@ -56,8 +56,7 @@ AI-powered portfolio manager backend with AWS services and PostgreSQL database.
 ### Prerequisites
 
 - Node.js 18+
-- PostgreSQL 15+ (AWS RDS instance)
-- AWS Account with Lambda/RDS access
+- AWS Account with Lambda/EC2 access
 - Serverless Framework CLI
 
 ### 1. Clone Repository
@@ -78,13 +77,13 @@ npm install
 Create a `.env` file in the project root with the following values:
 
 ```env
-# Database
-DB_HOST=your-rds-endpoint.region.rds.amazonaws.com
+# Database (EC2 PostgreSQL - Elastic IP)
+DB_HOST=your-ec2-elastic-ip
 DB_PORT=5432
 DB_NAME=portfolio_ai
-DB_USER=postgres
+DB_USER=portfolio_user
 DB_PASSWORD=your-password
-DB_SSL=true
+DB_SSL=false
 
 # Clerk Authentication
 CLERK_JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----
@@ -116,19 +115,19 @@ See [docs/CLERK_SETUP.md](docs/CLERK_SETUP.md) for Clerk configuration and [docs
 **Option 1: Two-step setup (recommended)**
 ```bash
 # Step 1: Create database
-psql -h your-rds-endpoint.region.rds.amazonaws.com \
-     -U postgres \
+psql -h your-ec2-elastic-ip \
+     -U portfolio_user \
      -f src/database/setup.sql
 
 # Step 2: Create tables, indexes, triggers
-psql -h your-rds-endpoint.region.rds.amazonaws.com \
-     -U postgres \
+psql -h your-ec2-elastic-ip \
+     -U portfolio_user \
      -d portfolio_ai \
      -f src/database/schema.sql
 
 # Step 3 (Optional): Add test data for development only
-psql -h your-rds-endpoint.region.rds.amazonaws.com \
-     -U postgres \
+psql -h your-ec2-elastic-ip \
+     -U portfolio_user \
      -d portfolio_ai \
      -f src/database/seed.sql
 ```
@@ -136,13 +135,13 @@ psql -h your-rds-endpoint.region.rds.amazonaws.com \
 **Option 2: Manual database creation**
 ```bash
 # Step 1: Create database manually
-psql -h your-rds-endpoint.region.rds.amazonaws.com \
-     -U postgres \
+psql -h your-ec2-elastic-ip \
+     -U portfolio_user \
      -c "CREATE DATABASE portfolio_ai;"
 
 # Step 2: Create tables
-psql -h your-rds-endpoint.region.rds.amazonaws.com \
-     -U postgres \
+psql -h your-ec2-elastic-ip \
+     -U portfolio_user \
      -d portfolio_ai \
      -f src/database/schema.sql
 ```
@@ -329,7 +328,7 @@ See `src/database/schema.sql` for detailed schema definition.
 - **Authorization**: Token-based API access control
 - **Token Caching**: 5-minute authorizer cache for performance
 - **Encryption**: AES-256 for broker tokens
-- **SSL/TLS**: Encrypted database connections
+- **Admin Access**: AWS SSM Session Manager (no open SSH port)
 - **SQL Injection Prevention**: Parameterized queries
 - **CORS**: Configurable cross-origin policies
 - **Webhook Verification**: Svix signature validation

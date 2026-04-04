@@ -1,0 +1,152 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  CapitalPulse infrastructure – EC2 t4g.micro (Amazon Linux 2023) running
+  PostgreSQL 15, with an Elastic IP for stable Lambda DB_HOST.
+
+# ---------------------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------------------
+Parameters:
+
+  DBPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: Password for the portfolio_user PostgreSQL user.
+
+  InstanceType:
+    Type: String
+    Default: t4g.micro
+    AllowedValues:
+      - t4g.micro
+      - t4g.small
+      - t4g.medium
+    Description: EC2 instance type (ARM-based Graviton).
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+Resources:
+
+  # -- Security Group -------------------------------------------------------
+  PostgresSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow PostgreSQL (5432) from anywhere - SSM used for admin access
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: '0.0.0.0/0'
+          Description: PostgreSQL - Lambda connects over the internet
+      Tags:
+        - Key: Name
+          Value: capitalpulse-postgres-sg
+
+  # -- EC2 Instance ---------------------------------------------------------
+  PostgresInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      # Amazon Linux 2023 – ARM64 (ap-southeast-2 / us-east-1 differ; use SSM lookup)
+      # To resolve the latest AL2023 AMI automatically at deploy time:
+      ImageId: !Sub '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}}'
+      SecurityGroupIds:
+        - !GetAtt PostgresSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: capitalpulse-postgres
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          exec > /var/log/user-data.log 2>&1
+
+          # ---------------------------------------------------------------
+          # 1. Install PostgreSQL 15
+          # ---------------------------------------------------------------
+          dnf install -y postgresql15 postgresql15-server
+
+          # ---------------------------------------------------------------
+          # 2. Initialise the database cluster
+          # ---------------------------------------------------------------
+          postgresql-setup --initdb
+
+          # ---------------------------------------------------------------
+          # 3. Enable password auth (md5) from all IPs in pg_hba.conf
+          #    Replace the default ident/peer rules with md5.
+          # ---------------------------------------------------------------
+          PGDATA=/var/lib/pgsql/data
+
+          # Back up original
+          cp "$PGDATA/pg_hba.conf" "$PGDATA/pg_hba.conf.bak"
+
+          cat > "$PGDATA/pg_hba.conf" <<'HBAEOF'
+          # TYPE  DATABASE        USER            ADDRESS                 METHOD
+          local   all             all                                     peer
+          host    all             all             127.0.0.1/32            md5
+          host    all             all             ::1/128                 md5
+          # Allow password auth from any IP (Lambda over internet)
+          host    all             all             0.0.0.0/0               md5
+          HBAEOF
+
+          # ---------------------------------------------------------------
+          # 4. Allow PostgreSQL to listen on all interfaces
+          # ---------------------------------------------------------------
+          sed -i "s/^#listen_addresses\s*=.*/listen_addresses = '*'/" "$PGDATA/postgresql.conf"
+
+          # ---------------------------------------------------------------
+          # 5. Start and enable the service
+          # ---------------------------------------------------------------
+          systemctl enable postgresql
+          systemctl start postgresql
+
+          # ---------------------------------------------------------------
+          # 6. Create database, user, and grant privileges
+          # ---------------------------------------------------------------
+          sudo -u postgres psql <<SQLEOF
+          CREATE DATABASE portfolio_ai;
+          CREATE USER portfolio_user WITH ENCRYPTED PASSWORD '${DBPassword}';
+          GRANT ALL PRIVILEGES ON DATABASE portfolio_ai TO portfolio_user;
+          -- PostgreSQL 15+: schema-level privileges required
+          \c portfolio_ai
+          GRANT ALL ON SCHEMA public TO portfolio_user;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT ALL ON TABLES TO portfolio_user;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public
+            GRANT ALL ON SEQUENCES TO portfolio_user;
+          SQLEOF
+
+          echo "PostgreSQL 15 setup complete."
+
+  # -- Elastic IP -----------------------------------------------------------
+  PostgresEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: capitalpulse-postgres-eip
+
+  PostgresEIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      InstanceId: !Ref PostgresInstance
+      EIP: !Ref PostgresEIP
+
+# ---------------------------------------------------------------------------
+# Outputs
+# ---------------------------------------------------------------------------
+Outputs:
+
+  EC2PublicIP:
+    Description: Elastic IP address – use this as DB_HOST in Lambda env vars.
+    Value: !Ref PostgresEIP
+    Export:
+      Name: !Sub '${AWS::StackName}-EC2PublicIP'
+
+  EC2InstanceId:
+    Description: EC2 instance ID.
+    Value: !Ref PostgresInstance
+    Export:
+      Name: !Sub '${AWS::StackName}-EC2InstanceId'
