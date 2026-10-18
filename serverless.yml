@@ -482,6 +482,10 @@ functions:
 plugins:
   - serverless-offline
 
+package:
+  patterns:
+    - '!jobs/**'
+
 # CORS on 4xx/5xx so browser can read error body (e.g. 403 from authorizer)
 resources:
   Resources:

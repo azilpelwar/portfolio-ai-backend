@@ -1,0 +1,5 @@
+.env
+.pgdata/
+fixtures/raw/
+node_modules/
+dist/

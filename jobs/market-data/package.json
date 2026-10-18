@@ -1,0 +1,26 @@
+{
+  "name": "capitalpulse-market-data",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "csv-parse": "^5.6.0",
+    "luxon": "^3.5.0",
+    "pg": "^8.13.1",
+    "yauzl": "^3.2.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.4.2",
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "@types/yauzl": "^2.10.3",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

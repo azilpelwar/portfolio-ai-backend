@@ -1,0 +1,32 @@
+{
+  "Meta Data": {
+    "1. Information": "Daily Prices (open, high, low, close) and Volumes",
+    "2. Symbol": "SHOP.TRT",
+    "3. Last Refreshed": "2026-10-16",
+    "4. Output Size": "Compact",
+    "5. Time Zone": "US/Eastern"
+  },
+  "Time Series (Daily)": {
+    "2026-10-16": {
+      "1. open": "251.9700",
+      "2. high": "255.1100",
+      "3. low": "236.7800",
+      "4. close": "239.7100",
+      "5. volume": "1949516"
+    },
+    "2026-10-15": {
+      "1. open": "234.9800",
+      "2. high": "252.9500",
+      "3. low": "233.4300",
+      "4. close": "252.5300",
+      "5. volume": "2654800"
+    },
+    "2026-10-14": {
+      "1. open": "249.0000",
+      "2. high": "255.9500",
+      "3. low": "242.7700",
+      "4. close": "245.4800",
+      "5. volume": "1783300"
+    }
+  }
+}
