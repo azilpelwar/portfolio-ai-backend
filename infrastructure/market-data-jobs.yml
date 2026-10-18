@@ -1,0 +1,684 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  CapitalPulse nightly jobs. Fargate tasks in the default VPC (public IP, no NAT)
+  run market-data sync, then the portfolio snapshot, on a weekday schedule.
+  Does not modify the Postgres 0.0.0.0/0 rule; it only adds an ingress from the
+  task security group.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Network
+        Parameters:
+          - VpcId
+          - SubnetIds
+          - PostgresSecurityGroupId
+      - Label:
+          default: Database
+        Parameters:
+          - DbHost
+          - DbPort
+          - DbName
+          - DbUser
+      - Label:
+          default: Jobs
+        Parameters:
+          - ImageTag
+          - AlertEmail
+          - ScheduleState
+
+Parameters:
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Default VPC. The task security group is created here.
+
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >
+      At least two public subnets in VpcId (default-VPC subnets with a route
+      to the internet gateway). Tasks get a public IP; there is no NAT gateway.
+
+  DbHost:
+    Type: String
+    MinLength: 1
+    Description: Private IP of the capitalpulse-postgres instance. Same VPC. Not the Elastic IP.
+
+  DbPort:
+    Type: Number
+    Default: 5432
+    MinValue: 1
+    MaxValue: 65535
+    Description: Postgres port. Also used for the ingress rule on the Postgres security group.
+
+  DbName:
+    Type: String
+    Default: portfolio_ai
+    MinLength: 1
+    Description: Database name.
+
+  DbUser:
+    Type: String
+    Default: portfolio_user
+    MinLength: 1
+    Description: Database user. The password is the SSM parameter /capitalpulse/jobs/db-password.
+
+  PostgresSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Existing Postgres security group. This stack adds one ingress rule and leaves the open rule in place.
+
+  ImageTag:
+    Type: String
+    Default: latest
+    AllowedPattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
+    Description: Tag in capitalpulse-market-data. latest is moved by push-image.sh; a task pull uses the tag at start.
+
+  AlertEmail:
+    Type: String
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    ConstraintDescription: Enter an email address. Confirm the SNS subscription before relying on alerts.
+    Description: Email address subscribed to capitalpulse-jobs-alerts.
+
+  ScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues:
+      - ENABLED
+      - DISABLED
+    Description: EventBridge Scheduler state. Leave DISABLED until a manual execution succeeds.
+
+Resources:
+
+  # -- Images and logs ------------------------------------------------------
+
+  Repository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: capitalpulse-market-data
+      ImageTagMutability: MUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep the last 10 images",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": {
+                  "type": "expire"
+                }
+              }
+            ]
+          }
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /capitalpulse/market-data
+      RetentionInDays: 30
+
+  # -- Networking -----------------------------------------------------------
+  # No SecurityGroupIngress: nothing inbound.
+  # SecurityGroupEgress is omitted on purpose. CloudFormation then installs the
+  # VPC default, which is all outbound. An explicit empty egress list would
+  # block NSE, Tiingo, Yahoo, Frankfurter, and Postgres. There is no NAT.
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: capitalpulse-jobs-sg
+      GroupDescription: Market data Fargate tasks. No inbound. Default all-outbound.
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: capitalpulse-jobs-sg
+
+  PostgresIngressFromJobs:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref PostgresSecurityGroupId
+      IpProtocol: tcp
+      FromPort: !Ref DbPort
+      ToPort: !Ref DbPort
+      SourceSecurityGroupId: !Ref TaskSecurityGroup
+      Description: market-data jobs
+
+  # -- ECS ------------------------------------------------------------------
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: capitalpulse-jobs
+      CapacityProviders:
+        - FARGATE
+      ClusterSettings:
+        - Name: containerInsights
+          Value: disabled
+      Tags:
+        - Key: Name
+          Value: capitalpulse-jobs
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: capitalpulse-jobs-execution
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ReadJobParameters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadJobParameters
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/*
+
+  # No identity policy. The jobs do not call AWS APIs. The role exists so ECS
+  # Exec or later API access can be granted without a task-definition shape change.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: capitalpulse-jobs-task
+      Description: Empty task role for capitalpulse market-data jobs.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+  SyncTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capitalpulse-market-data-sync
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: market-data
+          Image: !Sub '${Repository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          Command:
+            - sync
+          StopTimeout: 30
+          Environment:
+            - Name: DB_HOST
+              Value: !Ref DbHost
+            - Name: DB_PORT
+              Value: !Sub '${DbPort}'
+            - Name: DB_NAME
+              Value: !Ref DbName
+            - Name: DB_USER
+              Value: !Ref DbUser
+            - Name: DB_SSL
+              Value: 'false'
+            - Name: DB_APPLICATION_NAME
+              Value: capitalpulse-market-data
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: TZ
+              Value: America/Toronto
+          Secrets:
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/db-password
+            - Name: TIINGO_API_KEY
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/tiingo-api-key
+            - Name: ALPHA_VANTAGE_API_KEY
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/alpha-vantage-api-key
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: sync
+
+  SnapshotTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capitalpulse-portfolio-snapshot
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: market-data
+          Image: !Sub '${Repository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          Command:
+            - portfolio-snapshot
+          StopTimeout: 30
+          Environment:
+            - Name: DB_HOST
+              Value: !Ref DbHost
+            - Name: DB_PORT
+              Value: !Sub '${DbPort}'
+            - Name: DB_NAME
+              Value: !Ref DbName
+            - Name: DB_USER
+              Value: !Ref DbUser
+            - Name: DB_SSL
+              Value: 'false'
+            - Name: DB_APPLICATION_NAME
+              Value: capitalpulse-portfolio-snapshot
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: TZ
+              Value: America/Toronto
+          Secrets:
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/db-password
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: portfolio-snapshot
+
+  # -- Alerts ---------------------------------------------------------------
+
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: capitalpulse-jobs-alerts
+
+  AlertsSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # TopicPolicy replaces the default policy. The owner statement keeps
+  # same-account Publish (the state machine role). CloudWatch needs its own
+  # statement because alarms publish as cloudwatch.amazonaws.com.
+  AlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlertsTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowAccountOwner
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+          - Sid: AllowCloudWatchAlarms
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:capitalpulse-nightly-jobs-*
+
+  # -- Step Functions -------------------------------------------------------
+
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: capitalpulse-nightly-jobs-states
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: RunNightlyJobs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: RunTasks
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource:
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-market-data-sync:*
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-portfolio-snapshot:*
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !GetAtt Cluster.Arn
+              # Task id is assigned by RunTask. AWS's generated policy for
+              # runTask.sync uses Resource "*" for these two actions, and
+              # Step Functions can only stop tasks that it started.
+              - Sid: ManageStartedTasks
+                Effect: Allow
+                Action:
+                  - ecs:StopTask
+                  - ecs:DescribeTasks
+                Resource: '*'
+              - Sid: PassTaskRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt ExecutionRole.Arn
+                  - !GetAtt TaskRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ecs-tasks.amazonaws.com
+              - Sid: WatchEcsTasks
+                Effect: Allow
+                Action:
+                  - events:PutTargets
+                  - events:PutRule
+                  - events:DescribeRule
+                Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule
+              - Sid: PublishFailure
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertsTopic
+
+  StateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: capitalpulse-nightly-jobs
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt StateMachineRole.Arn
+      DefinitionString:
+        Fn::Sub:
+          - |-
+            {
+              "Comment": "Run market-data sync, then the portfolio snapshot if sync exits 0. Exit 0 means succeeded or partial. A non-zero exit is a failure even when runTask.sync itself succeeds.",
+              "StartAt": "PrepareMarketDataSync",
+              "States": {
+                "PrepareMarketDataSync": {
+                  "Type": "Pass",
+                  "Comment": "Labels the catch path. The task result is stored at $.task, so Step is kept.",
+                  "Parameters": {
+                    "Step": "MarketDataSync"
+                  },
+                  "Next": "MarketDataSync"
+                },
+                "MarketDataSync": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::ecs:runTask.sync",
+                  "Parameters": {
+                    "Cluster": "${ClusterArn}",
+                    "TaskDefinition": "${SyncTaskDefinitionArn}",
+                    "LaunchType": "FARGATE",
+                    "NetworkConfiguration": {
+                      "AwsvpcConfiguration": {
+                        "Subnets": ${SubnetIdJson},
+                        "SecurityGroups": ["${TaskSecurityGroupId}"],
+                        "AssignPublicIp": "ENABLED"
+                      }
+                    }
+                  },
+                  "TimeoutSeconds": 3600,
+                  "Retry": [
+                    {
+                      "ErrorEquals": ["ECS.AmazonECSException", "States.TaskFailed"],
+                      "IntervalSeconds": 300,
+                      "MaxAttempts": 1,
+                      "BackoffRate": 1
+                    }
+                  ],
+                  "ResultPath": "$.task",
+                  "Catch": [
+                    {
+                      "ErrorEquals": ["States.ALL"],
+                      "ResultPath": "$.error",
+                      "Next": "NotifyFailure"
+                    }
+                  ],
+                  "Next": "CheckSyncExit"
+                },
+                "CheckSyncExit": {
+                  "Type": "Choice",
+                  "Comment": "ExitCode is optional. A missing exit code, or any code other than 0, notifies. Exit 0 continues.",
+                  "Choices": [
+                    {
+                      "Not": {
+                        "Variable": "$.task.Containers[0].ExitCode",
+                        "IsPresent": true
+                      },
+                      "Next": "NotifyFailure"
+                    },
+                    {
+                      "Variable": "$.task.Containers[0].ExitCode",
+                      "NumericEquals": 0,
+                      "Next": "PreparePortfolioSnapshot"
+                    }
+                  ],
+                  "Default": "NotifyFailure"
+                },
+                "PreparePortfolioSnapshot": {
+                  "Type": "Pass",
+                  "Comment": "Drops the sync result so a snapshot catch is not labeled as MarketDataSync.",
+                  "Parameters": {
+                    "Step": "PortfolioSnapshot"
+                  },
+                  "Next": "PortfolioSnapshot"
+                },
+                "PortfolioSnapshot": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::ecs:runTask.sync",
+                  "Parameters": {
+                    "Cluster": "${ClusterArn}",
+                    "TaskDefinition": "${SnapshotTaskDefinitionArn}",
+                    "LaunchType": "FARGATE",
+                    "NetworkConfiguration": {
+                      "AwsvpcConfiguration": {
+                        "Subnets": ${SubnetIdJson},
+                        "SecurityGroups": ["${TaskSecurityGroupId}"],
+                        "AssignPublicIp": "ENABLED"
+                      }
+                    }
+                  },
+                  "TimeoutSeconds": 900,
+                  "ResultPath": "$.task",
+                  "Catch": [
+                    {
+                      "ErrorEquals": ["States.ALL"],
+                      "ResultPath": "$.error",
+                      "Next": "NotifyFailure"
+                    }
+                  ],
+                  "Next": "CheckSnapshotExit"
+                },
+                "CheckSnapshotExit": {
+                  "Type": "Choice",
+                  "Comment": "ExitCode is optional. A missing exit code, or any code other than 0, notifies. Exit 0 succeeds.",
+                  "Choices": [
+                    {
+                      "Not": {
+                        "Variable": "$.task.Containers[0].ExitCode",
+                        "IsPresent": true
+                      },
+                      "Next": "NotifyFailure"
+                    },
+                    {
+                      "Variable": "$.task.Containers[0].ExitCode",
+                      "NumericEquals": 0,
+                      "Next": "Succeed"
+                    }
+                  ],
+                  "Default": "NotifyFailure"
+                },
+                "NotifyFailure": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::sns:publish",
+                  "Parameters": {
+                    "TopicArn": "${AlertsTopicArn}",
+                    "Subject": "capitalpulse nightly jobs failed",
+                    "Message.$": "States.Format('Failed step: {} | Execution: {} | Check job_runs and CloudWatch log group /capitalpulse/market-data | Detail: {}', $.Step, $$.Execution.Id, States.JsonToString($))"
+                  },
+                  "Next": "Failed"
+                },
+                "Failed": {
+                  "Type": "Fail",
+                  "Error": "NightlyJobsFailed",
+                  "Cause": "Check job_runs and CloudWatch log group /capitalpulse/market-data"
+                },
+                "Succeed": {
+                  "Type": "Succeed"
+                }
+              }
+            }
+          - ClusterArn: !GetAtt Cluster.Arn
+            SyncTaskDefinitionArn: !Ref SyncTaskDefinition
+            SnapshotTaskDefinitionArn: !Ref SnapshotTaskDefinition
+            TaskSecurityGroupId: !GetAtt TaskSecurityGroup.GroupId
+            AlertsTopicArn: !Ref AlertsTopic
+            SubnetIdJson:
+              Fn::Sub:
+                - '["${Joined}"]'
+                - Joined:
+                    Fn::Join:
+                      - '", "'
+                      - Ref: SubnetIds
+
+  # -- Schedule -------------------------------------------------------------
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: capitalpulse-nightly-jobs-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: StartNightlyJobs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref StateMachine
+
+  NightlySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: capitalpulse-nightly-jobs
+      Description: Weekdays 19:30 America/Toronto, about 3.5 hours after the TSX and NYSE close.
+      ScheduleExpression: cron(30 19 ? * MON-FRI *)
+      ScheduleExpressionTimezone: America/Toronto
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: !Ref ScheduleState
+      Target:
+        Arn: !Ref StateMachine
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+
+  # -- Alarms ---------------------------------------------------------------
+  # These fire when an execution fails before NotifyFailure runs (IAM, a
+  # States.Runtime path error, a timeout of the whole execution). A failure
+  # that NotifyFailure already emailed also increments ExecutionsFailed.
+
+  ExecutionsFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capitalpulse-nightly-jobs-executions-failed
+      AlarmDescription: capitalpulse-nightly-jobs had a failed execution.
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions:
+        - Name: StateMachineArn
+          Value: !Ref StateMachine
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertsTopic
+
+  ExecutionsTimedOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capitalpulse-nightly-jobs-executions-timed-out
+      AlarmDescription: capitalpulse-nightly-jobs had a timed-out execution.
+      Namespace: AWS/States
+      MetricName: ExecutionsTimedOut
+      Dimensions:
+        - Name: StateMachineArn
+          Value: !Ref StateMachine
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertsTopic
+
+Outputs:
+
+  RepositoryUri:
+    Description: ECR repository URI. push-image.sh tags this with the git short sha and latest.
+    Value: !GetAtt Repository.RepositoryUri
+
+  ClusterName:
+    Description: ECS cluster name.
+    Value: !Ref Cluster
+
+  StateMachineArn:
+    Description: State machine ARN for start-execution.
+    Value: !Ref StateMachine
+
+  SyncTaskDefinitionArn:
+    Description: Sync task definition ARN, including the revision this deploy registered.
+    Value: !Ref SyncTaskDefinition
+
+  SnapshotTaskDefinitionArn:
+    Description: Portfolio snapshot task definition ARN, including the revision this deploy registered.
+    Value: !Ref SnapshotTaskDefinition
+
+  TaskSecurityGroupId:
+    Description: Task security group. Use this in one-off run-task network configuration.
+    Value: !GetAtt TaskSecurityGroup.GroupId
+
+  SubnetIds:
+    Description: Comma-separated subnet ids used by the state machine.
+    Value: !Join [',', !Ref SubnetIds]

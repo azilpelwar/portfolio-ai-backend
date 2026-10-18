@@ -23,6 +23,9 @@ export function createPool(config: Config): DbPool {
     ssl: config.DB_SSL ? { rejectUnauthorized: false } : false,
     max: 5,
     application_name: config.DB_APPLICATION_NAME,
+    connectionTimeoutMillis: 15_000,
+    statement_timeout: 120_000,
+    idle_in_transaction_session_timeout: 60_000,
   });
 }
 
