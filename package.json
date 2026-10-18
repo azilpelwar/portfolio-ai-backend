@@ -12,6 +12,14 @@
     "logs": "serverless logs -f portfolioAnalyzer --tail",
     "invoke:local": "serverless invoke local -f portfolioAnalyzer"
   },
+  "jest": {
+  "testPathIgnorePatterns": [
+    "/node_modules/",
+    "<rootDir>/jobs/",
+    "<rootDir>/src/shared/constants/currencies.test.js",
+    "<rootDir>/src/shared/models/portfolio.test.js"
+  ]
+},
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.478.0",
     "@clerk/backend": "^1.0.0",

@@ -1,4 +1,5 @@
 const axios = require('axios');
+const db = require('../../database/connection');
 const {
     SUPPORTED_CURRENCIES,
     EXCHANGE_RATE_APIS,
@@ -14,13 +15,26 @@ const {
 
 // Get environment-specific configuration
 const config = getConfig(process.env.NODE_ENV || 'development');
+// Re-read stored FX at most this often. Live fallback uses the same window.
+const EXCHANGE_RATE_CACHE_TTL_MS = 10 * 60 * 1000;
+config.cache.ttl = EXCHANGE_RATE_CACHE_TTL_MS;
+
+const FX_STALE_AFTER_DAYS = 4;
+
+const USD_FX_RATES_SQL = `
+    SELECT DISTINCT ON (quote) quote, rate, rate_date
+    FROM fx_rates WHERE base = 'USD'
+    ORDER BY quote, rate_date DESC
+`;
 
 // Cache configuration
 let exchangeRateCache = {
     rates: {},
     base: 'USD',
     timestamp: 0,
-    lastUpdated: null
+    lastUpdated: null,
+    asOf: null,
+    source: null
 };
 
 exports.handler = async (event) => {
@@ -68,7 +82,19 @@ exports.handler = async (event) => {
                 
             case 'getRates':
                 result = await getExchangeRates(baseCurrency);
-                break;
+                return createResponse(200, {
+                    success: true,
+                    action: action,
+                    data: result,
+                    asOf: exchangeRateCache.asOf,
+                    source: exchangeRateCache.source,
+                    timestamp: new Date().toISOString(),
+                    cacheInfo: {
+                        isCached: isCacheValid(),
+                        lastUpdated: exchangeRateCache.lastUpdated,
+                        cacheAge: Date.now() - exchangeRateCache.timestamp
+                    }
+                });
                 
             case 'convertPortfolio':
                 if (!amounts || !Array.isArray(amounts)) {
@@ -203,30 +229,48 @@ async function getExchangeRates(baseCurrency = 'USD') {
         if (!isValidCurrency(baseCurrency)) {
             throw new Error(`Unsupported baseCurrency: ${baseCurrency}`);
         }
-        
+
+        const base = baseCurrency.toUpperCase();
+
         // Check if we have valid cached rates
-        if (isCacheValid() && exchangeRateCache.base === baseCurrency.toUpperCase()) {
+        if (isCacheValid() && exchangeRateCache.base === base) {
             console.log('Using cached exchange rates');
             return exchangeRateCache.rates;
         }
-        
+
+        const stored = await readFreshStoredRates(base);
+        if (stored) {
+            console.log(`Using stored FX rates as of ${stored.asOf}`);
+            exchangeRateCache = {
+                rates: stored.rates,
+                base,
+                timestamp: Date.now(),
+                lastUpdated: new Date().toISOString(),
+                asOf: stored.asOf,
+                source: 'db'
+            };
+            return stored.rates;
+        }
+
         // Fetch fresh rates
         console.log('Fetching fresh exchange rates from API');
-        const rates = await fetchExchangeRates(baseCurrency.toUpperCase());
-        
+        const rates = await fetchExchangeRates(base);
+
         // Update cache
         exchangeRateCache = {
             rates,
-            base: baseCurrency.toUpperCase(),
+            base,
             timestamp: Date.now(),
-            lastUpdated: new Date().toISOString()
+            lastUpdated: new Date().toISOString(),
+            asOf: torontoToday(),
+            source: 'live'
         };
-        
+
         return rates;
-        
+
     } catch (error) {
         console.error(`Error getting exchange rates for ${baseCurrency}:`, error);
-        
+
         // If API fails and we have any cached rates, return them with a warning
         if (exchangeRateCache.rates && Object.keys(exchangeRateCache.rates).length > 0) {
             console.warn('API failed, returning cached rates (may be stale)');
@@ -236,9 +280,111 @@ async function getExchangeRates(baseCurrency = 'USD') {
                 _cacheAge: Date.now() - exchangeRateCache.timestamp
             };
         }
-        
+
         throw error;
     }
+}
+
+/**
+ * Latest USD-based fx_rates row per quote, or null when the caller should use live rates.
+ * Live fallback: no usable rows, or the oldest quote date is more than 4 calendar days ago.
+ */
+async function readFreshStoredRates(base) {
+    let rows;
+    try {
+        rows = await db.queryRows(USD_FX_RATES_SQL);
+    } catch (error) {
+        console.error('Failed to read fx_rates:', error);
+        throw new Error('Failed to load exchange rates');
+    }
+
+    const built = buildRatesFromUsdRows(rows, base);
+    if (!built) {
+        console.log(`No usable stored FX rates for base ${base}`);
+        return null;
+    }
+
+    const today = torontoToday();
+    if (isFxAsOfStale(built.asOf, today)) {
+        console.log(`Stored FX rates are stale (asOf ${built.asOf}, today ${today})`);
+        return null;
+    }
+
+    return built;
+}
+
+/**
+ * USD-based rows -> rates for `base`. rate(base->X) = usdX / usdBase, rate(base->base) = 1.
+ * asOf is the oldest rate_date among the quotes that were returned.
+ * @returns {{ rates: Object, asOf: string } | null}
+ */
+function buildRatesFromUsdRows(rows, baseCurrency) {
+    const base = String(baseCurrency || 'USD').toUpperCase();
+    const usdRates = { USD: 1 };
+    let asOf = null;
+
+    (rows || []).forEach((row) => {
+        const quote = row && row.quote ? String(row.quote).toUpperCase() : '';
+        const rate = parseFloat(row && row.rate);
+        const rateDate = toIsoDate(row && row.rate_date);
+        if (!quote || quote === 'USD' || !Number.isFinite(rate) || rate <= 0 || !rateDate) {
+            return;
+        }
+        usdRates[quote] = rate;
+        if (!asOf || rateDate < asOf) {
+            asOf = rateDate;
+        }
+    });
+
+    if (!asOf || !usdRates[base]) {
+        return null;
+    }
+
+    const usdBase = usdRates[base];
+    const rates = {};
+    Object.keys(usdRates).forEach((quote) => {
+        rates[quote] = quote === base ? 1 : usdRates[quote] / usdBase;
+    });
+
+    return { rates, asOf };
+}
+
+/** True when asOf is more than `days` calendar days before `today` (YYYY-MM-DD). */
+function isFxAsOfStale(asOf, today, days = FX_STALE_AFTER_DAYS) {
+    if (!asOf || !today) {
+        return true;
+    }
+    return asOf < addCalendarDays(today, -days);
+}
+
+function torontoToday(now = new Date()) {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Toronto',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(now);
+}
+
+function addCalendarDays(isoDate, days) {
+    const parts = isoDate.split('-').map(Number);
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+}
+
+function toIsoDate(value) {
+    if (value == null || value === '') {
+        return null;
+    }
+    if (typeof value === 'string') {
+        const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+        return match ? match[1] : null;
+    }
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+        return value.toISOString().slice(0, 10);
+    }
+    return null;
 }
 
 /**
@@ -414,5 +560,9 @@ module.exports = {
     getExchangeRates,
     convertPortfolioToBase,
     fetchExchangeRates,
-    isCacheValid
+    isCacheValid,
+    buildRatesFromUsdRows,
+    isFxAsOfStale,
+    torontoToday,
+    addCalendarDays
 };

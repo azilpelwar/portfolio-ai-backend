@@ -158,7 +158,10 @@ async function getPerformanceData(userId) {
         currency: row.currency,
         pnl: parseFloat(row.pnl) || 0,
         invested: parseFloat(row.invested) || 0,
-        returnPercentage: parseFloat(row.return_percentage) || 0
+        returnPercentage: parseFloat(row.return_percentage) || 0,
+        value: parseFloat(row.value) || 0,
+        dayChange: parseFloat(row.day_change) || 0,
+        holdingsCount: parseInt(row.holdings_count, 10) || 0
       }))
     };
     
@@ -186,10 +189,11 @@ async function getSummaryData(userId) {
     console.log(`Fetching summary data for user: ${userId}`);
     
     // Execute all queries in parallel
-    const [summary, currencies, brokers] = await Promise.all([
+    const [summary, currencies, brokers, freshness] = await Promise.all([
       analyticsModel.getOverallSummary(userId),
       analyticsModel.getCurrencies(userId),
-      analyticsModel.getBrokers(userId)
+      analyticsModel.getBrokers(userId),
+      analyticsModel.getDataFreshness(userId)
     ]);
     
     const response = {
@@ -204,7 +208,13 @@ async function getSummaryData(userId) {
       currenciesCount: currencies?.length || 0,
       brokers: brokers || [],
       brokersCount: brokers?.length || 0,
-      lastUpdated: summary?.last_updated || null
+      lastUpdated: summary?.last_updated || null,
+      pricesAsOf: freshness.pricesAsOf,
+      pricesAsOfByMarket: freshness.pricesAsOfByMarket,
+      stalePriceCount: freshness.stalePriceCount,
+      fxAsOf: freshness.fxAsOf,
+      lastSnapshotDate: freshness.lastSnapshotDate,
+      lastSync: freshness.lastSync
     };
     
     // If no holdings found, return zeros with message
@@ -219,8 +229,135 @@ async function getSummaryData(userId) {
     
   } catch (error) {
     console.error('Error fetching summary data:', error);
+    if (error.message === 'Failed to fetch data freshness') {
+      throw new Error('Failed to fetch summary data');
+    }
     throw new Error(`Failed to fetch summary data: ${error.message}`);
   }
+}
+
+const HISTORY_RANGES = {
+  '1M': 1,
+  '3M': 3,
+  '6M': 6,
+  '1Y': 12
+};
+
+const HISTORY_CURRENCIES = ['USD', 'CAD', 'INR', 'EUR', 'GBP'];
+
+const HISTORY_METHOD = "Before firstActualDate: current holdings valued at each day's close. From firstActualDate: nightly snapshots. Converted with each day's FX rate.";
+
+/**
+ * Net worth history. Rejects unknown range or currency with 400.
+ */
+async function getHistoryData(userId, query) {
+  const parsed = parseHistoryParams(query);
+  if (parsed.error) {
+    return createResponse(400, {
+      error: 'Invalid parameters',
+      message: parsed.error
+    });
+  }
+
+  try {
+    const today = torontoToday();
+    const startDate = subtractMonths(today, parsed.months);
+    const rows = await analyticsModel.getNetWorthHistory(userId, startDate, parsed.currency);
+    const points = [];
+
+    (rows || []).forEach((row) => {
+      const date = toIsoDate(row.date);
+      const missingFx = Number(row.missing_fx) || 0;
+      if (missingFx > 0) {
+        console.warn('Dropping net worth history point with missing FX', { date, missingFx });
+        return;
+      }
+      const value = parseFloat(row.value);
+      if (!Number.isFinite(value)) {
+        console.warn('Dropping net worth history point with non-numeric value', { date });
+        return;
+      }
+      points.push({
+        date,
+        value,
+        estimated: row.estimated === true || row.estimated === 't' || row.estimated === 'true'
+      });
+    });
+
+    const firstActual = points.find((point) => point.estimated === false);
+
+    return createResponse(200, {
+      currency: parsed.currency,
+      range: parsed.range,
+      points,
+      firstActualDate: firstActual ? firstActual.date : null,
+      method: HISTORY_METHOD
+    });
+  } catch (error) {
+    console.error('Error fetching net worth history:', error);
+    return createResponse(500, {
+      error: 'Analytics API Error',
+      message: 'Failed to fetch net worth history',
+      timestamp: new Date().toISOString()
+    });
+  }
+}
+
+function parseHistoryParams(query) {
+  const params = query || {};
+  const range = (params.range == null || params.range === '')
+    ? '1Y'
+    : String(params.range).trim().toUpperCase();
+  const currency = (params.currency == null || params.currency === '')
+    ? 'USD'
+    : String(params.currency).trim().toUpperCase();
+
+  if (!Object.prototype.hasOwnProperty.call(HISTORY_RANGES, range)) {
+    return { error: 'range must be one of 1M, 3M, 6M, 1Y' };
+  }
+  if (HISTORY_CURRENCIES.indexOf(currency) === -1) {
+    return { error: 'currency must be one of USD, CAD, INR, EUR, GBP' };
+  }
+
+  return { range, currency, months: HISTORY_RANGES[range] };
+}
+
+function torontoToday(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Toronto',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(now);
+}
+
+function subtractMonths(isoDate, months) {
+  const parts = isoDate.split('-').map(Number);
+  const year = parts[0];
+  const month = parts[1];
+  const day = parts[2];
+  const target = new Date(Date.UTC(year, month - 1 - months, 1));
+  const targetYear = target.getUTCFullYear();
+  const targetMonth = target.getUTCMonth();
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const targetDay = Math.min(day, lastDay);
+  const mm = String(targetMonth + 1).padStart(2, '0');
+  const dd = String(targetDay).padStart(2, '0');
+  return `${targetYear}-${mm}-${dd}`;
+}
+
+function toIsoDate(value) {
+  if (value == null || value === '') {
+    return null;
+  }
+  if (typeof value === 'string') {
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+    return match ? match[1] : null;
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString().slice(0, 10);
+  }
+  return null;
 }
 
 // ============================================================================
@@ -255,7 +392,7 @@ exports.handler = async (event) => {
     if (!action) {
       return createResponse(400, { 
         error: 'Missing action parameter',
-        message: 'Please specify an action: allocation, performance, or summary'
+        message: 'Please specify an action: allocation, performance, summary, or history'
       });
     }
     
@@ -268,11 +405,14 @@ exports.handler = async (event) => {
         
       case 'summary':
         return await getSummaryData(userId);
+
+      case 'history':
+        return await getHistoryData(userId, event.queryStringParameters);
         
       default:
         return createResponse(400, { 
           error: 'Invalid action',
-          message: 'Valid actions are: allocation, performance, or summary'
+          message: 'Valid actions are: allocation, performance, summary, or history'
         });
     }
     

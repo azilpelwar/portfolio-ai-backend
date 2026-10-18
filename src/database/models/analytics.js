@@ -200,7 +200,10 @@ async function getPnlByCurrency(userId) {
             currency,
             SUM(pnl) as pnl,
             SUM(total_invested) as invested,
-            ROUND(SUM(pnl) / NULLIF(SUM(total_invested), 0) * 100, 2) as return_percentage
+            ROUND(SUM(pnl) / NULLIF(SUM(total_invested), 0) * 100, 2) as return_percentage,
+            SUM(current_value) AS value,
+            SUM(day_change) AS day_change,
+            COUNT(*) AS holdings_count
         FROM holdings
         WHERE user_id = $1 AND shares > 0
         GROUP BY currency
@@ -274,6 +277,207 @@ async function getBrokers(userId) {
 }
 
 // ============================================================================
+// MARKET DATA FRESHNESS AND NET WORTH HISTORY
+// ============================================================================
+
+const STALE_PRICE_DAYS = 5;
+
+/**
+ * Prices, FX, snapshot, and sync freshness for the user's held active securities.
+ * Held: holdings.shares > 0, joined to an active security.
+ * @param {string} userId
+ */
+async function getDataFreshness(userId) {
+    const staleBefore = addCalendarDays(torontoToday(), -STALE_PRICE_DAYS);
+
+    const priceQuery = `
+        WITH held AS (
+            SELECT DISTINCT h.security_id, s.market
+            FROM holdings h
+            JOIN securities s ON s.id = h.security_id
+            WHERE h.user_id = $1
+              AND h.shares > 0
+              AND s.is_active
+        )
+        SELECT
+            MIN(lsp.price_date) AS prices_as_of,
+            COUNT(*) FILTER (
+                WHERE lsp.price_date IS NULL OR lsp.price_date < $2::date
+            )::int AS stale_price_count
+        FROM held
+        LEFT JOIN latest_security_prices lsp ON lsp.security_id = held.security_id
+    `;
+
+    const marketQuery = `
+        WITH held AS (
+            SELECT DISTINCT h.security_id, s.market
+            FROM holdings h
+            JOIN securities s ON s.id = h.security_id
+            WHERE h.user_id = $1
+              AND h.shares > 0
+              AND s.is_active
+        )
+        SELECT held.market, MIN(lsp.price_date) AS price_date
+        FROM held
+        LEFT JOIN latest_security_prices lsp ON lsp.security_id = held.security_id
+        GROUP BY held.market
+        ORDER BY held.market
+    `;
+
+    const fxQuery = `
+        SELECT MAX(rate_date) AS fx_as_of
+        FROM fx_rates
+        WHERE base = 'USD'
+    `;
+
+    const snapshotQuery = `
+        SELECT MAX(snapshot_date) AS last_snapshot_date
+        FROM portfolio_snapshots
+        WHERE user_id = $1
+    `;
+
+    const syncQuery = `
+        SELECT status, finished_at
+        FROM job_runs
+        WHERE job_name = 'market_data_sync'
+        ORDER BY started_at DESC, id DESC
+        LIMIT 1
+    `;
+
+    try {
+        const [priceRow, marketRows, fxRow, snapshotRow, syncRow] = await Promise.all([
+            db.queryOne(priceQuery, [userId, staleBefore]),
+            db.queryRows(marketQuery, [userId]),
+            db.queryOne(fxQuery),
+            db.queryOne(snapshotQuery, [userId]),
+            db.queryOne(syncQuery)
+        ]);
+
+        const pricesAsOfByMarket = {};
+        (marketRows || []).forEach((row) => {
+            pricesAsOfByMarket[row.market] = toIsoDate(row.price_date);
+        });
+
+        let lastSync = null;
+        if (syncRow) {
+            lastSync = {
+                status: syncRow.status,
+                finishedAt: syncRow.finished_at ? new Date(syncRow.finished_at).toISOString() : null
+            };
+        }
+
+        return {
+            pricesAsOf: toIsoDate(priceRow && priceRow.prices_as_of),
+            pricesAsOfByMarket,
+            stalePriceCount: parseInt(priceRow && priceRow.stale_price_count, 10) || 0,
+            fxAsOf: toIsoDate(fxRow && fxRow.fx_as_of),
+            lastSnapshotDate: toIsoDate(snapshotRow && snapshotRow.last_snapshot_date),
+            lastSync
+        };
+    } catch (error) {
+        console.error('Error fetching data freshness:', error);
+        throw new Error('Failed to fetch data freshness');
+    }
+}
+
+/**
+ * Daily net worth in `currency` from `startDate` through the latest priced day.
+ * Before the first snapshot, values are current holdings marked to each day's close.
+ * SQL is fixed: it was checked against Postgres 16 for USD, CAD, and INR.
+ */
+async function getNetWorthHistory(userId, startDate, currency) {
+    const query = `
+WITH held AS (
+  SELECT h.id, h.shares, h.currency, h.security_id
+  FROM holdings h
+  JOIN securities s ON s.id = h.security_id
+  WHERE h.user_id = $1 AND h.shares > 0 AND s.is_active AND s.currency = h.currency
+),
+days AS (
+  SELECT DISTINCT sp.price_date AS d
+  FROM security_prices sp
+  WHERE sp.security_id IN (SELECT security_id FROM held)
+    AND sp.price_date >= $2::date
+),
+est AS (
+  SELECT days.d, held.currency, SUM(held.shares * px.close) AS value
+  FROM days
+  CROSS JOIN held
+  JOIN LATERAL (
+    SELECT p.close FROM security_prices p
+    WHERE p.security_id = held.security_id AND p.price_date <= days.d
+    ORDER BY p.price_date DESC LIMIT 1
+  ) px ON true
+  GROUP BY days.d, held.currency
+),
+snap AS (
+  SELECT snapshot_date AS d, currency, market_value AS value
+  FROM portfolio_snapshots
+  WHERE user_id = $1 AND snapshot_date >= $2::date
+),
+merged AS (
+  SELECT d, currency, value, true AS estimated FROM est
+  WHERE d NOT IN (SELECT d FROM snap)
+  UNION ALL
+  SELECT d, currency, value, false FROM snap
+),
+converted AS (
+  SELECT m.d, m.estimated, m.currency, m.value,
+         CASE WHEN m.currency = 'USD' THEN 1 ELSE src.rate END AS usd_per_unit_inv,
+         CASE WHEN $3 = 'USD' THEN 1 ELSE tgt.rate END AS usd_to_target
+  FROM merged m
+  LEFT JOIN LATERAL (
+    SELECT rate FROM fx_rates WHERE base = 'USD' AND quote = m.currency AND rate_date <= m.d
+    ORDER BY rate_date DESC LIMIT 1
+  ) src ON true
+  LEFT JOIN LATERAL (
+    SELECT rate FROM fx_rates WHERE base = 'USD' AND quote = $3 AND rate_date <= m.d
+    ORDER BY rate_date DESC LIMIT 1
+  ) tgt ON true
+)
+SELECT d AS date,
+       round(SUM(value / usd_per_unit_inv * usd_to_target), 2) AS value,
+       bool_or(estimated) AS estimated,
+       count(*) FILTER (WHERE usd_per_unit_inv IS NULL OR usd_to_target IS NULL) AS missing_fx
+FROM converted
+GROUP BY d
+ORDER BY d
+`;
+
+    return await db.queryRows(query, [userId, startDate, currency]);
+}
+
+function torontoToday(now = new Date()) {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Toronto',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(now);
+}
+
+function addCalendarDays(isoDate, days) {
+    const parts = isoDate.split('-').map(Number);
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+}
+
+function toIsoDate(value) {
+    if (value == null || value === '') {
+        return null;
+    }
+    if (typeof value === 'string') {
+        const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+        return match ? match[1] : null;
+    }
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+        return value.toISOString().slice(0, 10);
+    }
+    return null;
+}
+
+// ============================================================================
 // EXPORTS
 // ============================================================================
 
@@ -293,6 +497,10 @@ module.exports = {
     // Summary analytics
     getOverallSummary,
     getCurrencies,
-    getBrokers
+    getBrokers,
+
+    // Market data
+    getDataFreshness,
+    getNetWorthHistory
 };
 
