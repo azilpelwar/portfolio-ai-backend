@@ -45,6 +45,8 @@ provider:
         - Effect: Allow
           Action:
             - bedrock:InvokeModel
+            # Shared role: applies to all Lambdas in this service (flagged in M0 PR).
+            - bedrock:InvokeModelWithResponseStream
           Resource: '*'
         - Effect: Allow
           Action:
@@ -428,6 +430,28 @@ functions:
       GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
       FRONTEND_URL: ${env:FRONTEND_URL, 'http://localhost:3000'}
 
+  # M0 hello-world streaming chat (TypeScript → dist/)
+  chat:
+    handler: dist/handlers/chat.handler
+    timeout: 30
+    events:
+      - http:
+          path: /chat
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: chat
+
   # Email Transaction Parser for Bank Transactions
   emailTransactionParser:
     handler: src/functions/email-transaction-parser/index.handler
@@ -485,9 +509,36 @@ plugins:
 package:
   patterns:
     - '!jobs/**'
+    - 'dist/**'
+    - '!src/agent/**/*.ts'
+    - '!src/agent/**/*.d.ts'
 
 # CORS on 4xx/5xx so browser can read error body (e.g. 403 from authorizer)
+# Chat POST uses API Gateway REST response streaming (Serverless v3 has no
+# response.transferMode; that landed in Framework v4.25). Override the generated
+# method Integration to STREAM + response-streaming-invocations URI.
 resources:
+  extensions:
+    # Full Integration object: Serverless v3 resource extensions replace
+    # Integration wholesale rather than deep-merging into the generated proxy.
+    ApiGatewayMethodChatPost:
+      Properties:
+        Integration:
+          IntegrationHttpMethod: POST
+          Type: AWS_PROXY
+          ResponseTransferMode: STREAM
+          Uri:
+            Fn::Join:
+              - ''
+              - - 'arn:'
+                - Ref: AWS::Partition
+                - ':apigateway:'
+                - Ref: AWS::Region
+                - ':lambda:path/2021-11-15/functions/'
+                - Fn::GetAtt:
+                    - ChatLambdaFunction
+                    - Arn
+                - /response-streaming-invocations
   Resources:
     GatewayResponseDefault4XX:
       Type: AWS::ApiGateway::GatewayResponse
