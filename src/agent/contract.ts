@@ -1,6 +1,10 @@
 /**
- * Chat stream event contract (M0 subset).
- * Full page-3 shapes land in later milestones; keep these two exact.
+ * Chat API contract types published for frontend copy.
+ * Shapes that are published here must match Notion page 3 exactly.
+ *
+ * M0 publishes: request body, error envelope, ActionType, M0 stream events
+ * (text_delta + done with stopReason including max_tokens). Full stream
+ * event set / ChartPayload land in M2–M3.
  *
  * Source of truth: Notion page 3 — API Contract.
  */
@@ -8,6 +12,29 @@ import { z } from 'zod';
 
 /** Increasing integer on every streamed event. */
 export const SeqSchema = z.number().int().nonnegative();
+
+/**
+ * pending_actions.action_type / pending_action.actionType (page 3, decided 2026-10-19).
+ * Proposing tool name without the `propose_` prefix.
+ */
+export const ActionTypeSchema = z.enum([
+  'add_to_watchlist',
+  'remove_from_watchlist',
+  'save_memory',
+  'forget_memory',
+]);
+export type ActionType = z.infer<typeof ActionTypeSchema>;
+
+/**
+ * done.stopReason (page 3 field; page 5: max_tokens is first-class, no error event).
+ * Includes common Converse stop reasons used by the agent loop.
+ */
+export const StopReasonSchema = z.enum([
+  'end_turn',
+  'tool_use',
+  'max_tokens',
+]);
+export type StopReason = z.infer<typeof StopReasonSchema>;
 
 export const TextDeltaEventSchema = z.object({
   type: z.literal('text_delta'),
@@ -19,11 +46,11 @@ export type TextDeltaEvent = z.infer<typeof TextDeltaEventSchema>;
 export const DoneEventSchema = z.object({
   type: z.literal('done'),
   seq: SeqSchema,
-  stopReason: z.string(),
+  stopReason: StopReasonSchema,
 });
 export type DoneEvent = z.infer<typeof DoneEventSchema>;
 
-/** M0 stream events only. */
+/** M0 stream events only; remaining page-3 event types land in M2/M3. */
 export const StreamEventSchema = z.discriminatedUnion('type', [
   TextDeltaEventSchema,
   DoneEventSchema,
