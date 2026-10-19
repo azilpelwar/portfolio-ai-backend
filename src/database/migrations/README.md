@@ -30,8 +30,9 @@ Postgres container only — never against a real database).
 yarn db:ci-setup
 ```
 
-That script (for disposable containers only):
+That script refuses unless **all** of: `CI=true`, `DB_HOST` in
+`localhost` / `127.0.0.1` / `::1`, and `DB_SSL` is not `true`. Then it:
 
-1. Executes `src/database/schema.sql` as the base schema.
+1. Executes `src/database/schema.sql` as the base schema (disposable container only).
 2. Parses the table between the `migration-apply-order` markers above.
-3. Applies each listed `.sql` file in row order via `psql`/`pg`.
+3. Applies each listed `.sql` file in row order via `pg`.

@@ -3,8 +3,8 @@
  * Disposable-Postgres only: apply base schema.sql, then migrations in the
  * order listed in src/database/migrations/README.md (never filename sort).
  *
- * Never point this at a real/dev/prod database. CI and local throwaway
- * containers only.
+ * Never point this at a real/dev/prod database. GitHub Actions service
+ * container (and local throwaway Postgres bound to loopback) only.
  */
 const fs = require('fs');
 const path = require('path');
@@ -18,15 +18,61 @@ const README_PATH = path.join(MIGRATIONS_DIR, 'README.md');
 const MARKER_START = '<!-- migration-apply-order:start -->';
 const MARKER_END = '<!-- migration-apply-order:end -->';
 
-function dbConfigFromEnv() {
+/**
+ * Explicit allowlist for DB_HOST. The CI workflow maps the Postgres service
+ * to localhost via ports; we do not use a Docker-network service hostname.
+ */
+const ALLOWED_DB_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1']);
+
+function dbConfigFromEnv(env = process.env) {
   return {
-    host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '5432', 10),
-    database: process.env.DB_NAME || 'portfolio_ai',
-    user: process.env.DB_USER || 'postgres',
-    password: process.env.DB_PASSWORD || 'postgres',
-    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    host: env.DB_HOST || 'localhost',
+    port: parseInt(env.DB_PORT || '5432', 10),
+    database: env.DB_NAME || 'portfolio_ai',
+    user: env.DB_USER || 'postgres',
+    password: env.DB_PASSWORD || 'postgres',
+    ssl: env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
   };
+}
+
+/**
+ * Refuse anything that is not clearly a disposable local/CI Postgres.
+ * Requires ALL of: CI=true, loopback host allowlist, DB_SSL !== 'true'.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ ok: true } | { ok: false, message: string }}
+ */
+function assertSafeCiDbTarget(env = process.env) {
+  const problems = [];
+
+  if (env.CI !== 'true') {
+    problems.push('CI must be exactly "true" (GitHub Actions disposable runner)');
+  }
+
+  const hostRaw = env.DB_HOST || 'localhost';
+  const host = hostRaw.trim().toLowerCase();
+  if (!ALLOWED_DB_HOSTS.includes(host)) {
+    problems.push(
+      `DB_HOST must be one of [${ALLOWED_DB_HOSTS.join(', ')}] (got ${JSON.stringify(hostRaw)})`,
+    );
+  }
+
+  if (env.DB_SSL === 'true') {
+    problems.push(
+      'DB_SSL must not be "true" (refusing SSL targets that look like real databases)',
+    );
+  }
+
+  if (problems.length > 0) {
+    return {
+      ok: false,
+      message:
+        'Refusing to run db:ci-setup — schema.sql starts with DROP TABLE … CASCADE and must never hit a real DB:\n' +
+        problems.map((p) => `- ${p}`).join('\n'),
+    };
+  }
+
+  return { ok: true };
 }
 
 /**
@@ -71,10 +117,9 @@ async function runSqlFile(client, filePath, label) {
 }
 
 async function main() {
-  if (process.env.ALLOW_DB_CI_SETUP !== '1' && process.env.CI !== 'true') {
-    console.error(
-      'Refusing to run: set CI=true or ALLOW_DB_CI_SETUP=1 for a disposable Postgres only.',
-    );
+  const safety = assertSafeCiDbTarget(process.env);
+  if (!safety.ok) {
+    console.error(safety.message);
     process.exit(1);
   }
 
@@ -117,7 +162,16 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+module.exports = {
+  ALLOWED_DB_HOSTS,
+  assertSafeCiDbTarget,
+  parseMigrationOrder,
+  dbConfigFromEnv,
+};
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
