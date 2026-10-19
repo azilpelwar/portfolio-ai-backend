@@ -1,5 +1,6 @@
 import {
   ActionTypeSchema,
+  ChatRequestSchema,
   DoneEventSchema,
   StopReasonSchema,
 } from '../../src/agent/contract';
@@ -24,5 +25,28 @@ describe('contract (page 3)', () => {
         stopReason: 'max_tokens',
       }),
     ).toEqual({ type: 'done', seq: 1, stopReason: 'max_tokens' });
+  });
+
+  describe('ChatRequestSchema message', () => {
+    it('rejects empty and whitespace-only', () => {
+      expect(ChatRequestSchema.safeParse({ message: '' }).success).toBe(false);
+      expect(ChatRequestSchema.safeParse({ message: '   ' }).success).toBe(
+        false,
+      );
+      expect(ChatRequestSchema.safeParse({ message: '\n\t' }).success).toBe(
+        false,
+      );
+    });
+
+    it('rejects messages over 4000 characters', () => {
+      expect(
+        ChatRequestSchema.safeParse({ message: 'x'.repeat(4001) }).success,
+      ).toBe(false);
+    });
+
+    it('accepts and trims a valid message', () => {
+      const parsed = ChatRequestSchema.parse({ message: '  hello  ' });
+      expect(parsed.message).toBe('hello');
+    });
   });
 });

@@ -60,10 +60,14 @@ export type StreamEvent = z.infer<typeof StreamEventSchema>;
 export const DisplayCurrencySchema = z.enum(['USD', 'CAD', 'INR']);
 export type DisplayCurrency = z.infer<typeof DisplayCurrencySchema>;
 
-/** POST /chat request body (page 3). */
+/**
+ * POST /chat request body (page 3).
+ * message is trimmed; empty/whitespace-only and length over 4000 → INVALID_INPUT
+ * before streaming (page 5).
+ */
 export const ChatRequestSchema = z.object({
   conversationId: z.string().uuid().optional(),
-  message: z.string().min(1).max(4000),
+  message: z.string().trim().min(1).max(4000),
   displayCurrency: DisplayCurrencySchema.optional(),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;

@@ -192,14 +192,81 @@ describe('handleChatStream (M0 hello-world)', () => {
     expect(body.requestId).toBe('req-test-1');
   });
 
-  it('returns 400 JSON for invalid body', async () => {
+  async function expectInvalidInput(bodyObj: unknown): Promise<void> {
     const { stream, getOutput } = createFakeResponseStream();
-    const event = makeEvent({ bodyObj: { message: '' } });
-    await handleChatStream(event, stream, makeContext());
+    await handleChatStream(makeEvent({ bodyObj }), stream, makeContext());
 
     const meta = getLastMeta();
     expect(meta?.statusCode).toBe(400);
-    const body = JSON.parse(getOutput()) as { error: { code: string } };
+    expect(meta?.headers?.['Content-Type']).toBe('application/json');
+
+    const output = getOutput();
+    expect(output).not.toMatch(/text_delta/);
+    expect(output).not.toMatch(/\n\{/);
+
+    const body = JSON.parse(output) as {
+      error: { code: string; message: string };
+      requestId: string;
+    };
+    expect(body).toEqual({
+      error: {
+        code: 'INVALID_INPUT',
+        message: expect.any(String),
+      },
+      requestId: 'req-test-1',
+    });
+    expect(body.error.message.length).toBeGreaterThan(0);
+    expect(JSON.stringify(body)).not.toMatch(/stack|Error:/i);
+  }
+
+  it('returns 400 JSON for empty message (no NDJSON)', async () => {
+    await expectInvalidInput({ message: '' });
+  });
+
+  it('returns 400 JSON for whitespace-only message (no NDJSON)', async () => {
+    await expectInvalidInput({ message: '   ' });
+    await expectInvalidInput({ message: '\n\t' });
+  });
+
+  it('returns 400 JSON for message over 4000 chars (no NDJSON)', async () => {
+    await expectInvalidInput({ message: 'x'.repeat(4001) });
+  });
+
+  it('returns 400 JSON for non-JSON body (no NDJSON)', async () => {
+    const { stream, getOutput } = createFakeResponseStream();
+    await handleChatStream(
+      makeEvent({ body: '{not-json' }),
+      stream,
+      makeContext(),
+    );
+    const meta = getLastMeta();
+    expect(meta?.statusCode).toBe(400);
+    expect(meta?.headers?.['Content-Type']).toBe('application/json');
+    const body = JSON.parse(getOutput()) as {
+      error: { code: string };
+      requestId: string;
+    };
     expect(body.error.code).toBe('INVALID_INPUT');
+    expect(body.requestId).toBe('req-test-1');
+    expect(getOutput()).not.toMatch(/text_delta/);
+  });
+
+  it('accepts a valid trimmed message and streams NDJSON', async () => {
+    const { stream, getOutput } = createFakeResponseStream();
+    const done = handleChatStream(
+      makeEvent({ bodyObj: { message: '  hello  ' } }),
+      stream,
+      makeContext(),
+    );
+    await jest.advanceTimersByTimeAsync(DELTA_INTERVAL_MS * 4);
+    await done;
+
+    const meta = getLastMeta();
+    expect(meta?.statusCode).toBe(200);
+    expect(meta?.headers?.['Content-Type']).toBe('application/x-ndjson');
+    const events = parseNdjson(getOutput());
+    expect(events).toHaveLength(6);
+    expect(events[0]?.type).toBe('text_delta');
+    expect(events[5]?.type).toBe('done');
   });
 });
