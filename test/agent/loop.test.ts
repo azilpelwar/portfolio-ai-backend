@@ -812,4 +812,81 @@ const logs: string[] = [];
       await client.query(`DELETE FROM user_memories WHERE user_id = $1`, [TOOLS_USER.A]);
     }
   });
+
+  it('routes a plain question to Haiku and escalates on the third round [test]', async () => {
+    process.env.ROUTER_ENABLED = 'true';
+    registerTool({
+      name: 'router_probe',
+      label: 'Running a tool',
+      input: z.object({}).strict(),
+      handler: async () => ({ ok: true }),
+    });
+    try {
+      const bedrock = new ScriptedBedrock([
+        toolRound([{ id: 'r1', name: 'router_probe', input: {} }]),
+        toolRound([{ id: 'r2', name: 'router_probe', input: {} }]),
+        textTurn('done'),
+      ]);
+      setBedrockClientForTests(bedrock);
+      const { status, events } = await chat({ message: "What's my net worth?" });
+      expect(status).toBe(200);
+      expect(events[0]).toMatchObject({ type: 'meta', model: expect.stringContaining('haiku') });
+      expect(bedrock.calls[0]?.modelId).toContain('haiku');
+      expect(bedrock.calls[1]?.modelId).toContain('haiku');
+      expect(bedrock.calls[2]?.modelId).toContain('sonnet');
+    } finally {
+      delete process.env.ROUTER_ENABLED;
+    }
+  });
+
+  it('escalates to Sonnet after a tool error when the router is on [test]', async () => {
+    process.env.ROUTER_ENABLED = 'true';
+    registerTool({
+      name: 'router_boom',
+      label: 'Running a tool',
+      input: z.object({}).strict(),
+      handler: async () => {
+        throw new Error('boom');
+      },
+    });
+    try {
+      const bedrock = new ScriptedBedrock([
+        toolRound([{ id: 'b1', name: 'router_boom', input: {} }]),
+        textTurn('unavailable'),
+      ]);
+      setBedrockClientForTests(bedrock);
+      const { status } = await chat({ message: 'Hi' });
+      expect(status).toBe(200);
+      expect(bedrock.calls[0]?.modelId).toContain('haiku');
+      expect(bedrock.calls[1]?.modelId).toContain('sonnet');
+    } finally {
+      delete process.env.ROUTER_ENABLED;
+    }
+  });
+
+  it('retries max_tokens on Sonnet once when the router is on [test]', async () => {
+    process.env.ROUTER_ENABLED = 'true';
+    try {
+      const bedrock = new ScriptedBedrock([
+        [
+          { type: 'text', index: 0, text: 'Half' },
+          { type: 'stop', stopReason: 'max_tokens' },
+          { type: 'usage', inputTokens: 4, outputTokens: 8 },
+        ],
+        textTurn('Full answer'),
+      ]);
+      setBedrockClientForTests(bedrock);
+      const { events } = await chat({ message: 'Hi' });
+      expect(bedrock.calls[1]?.modelId).toContain('sonnet');
+      const texts = events
+        .filter((event) => event.type === 'text_delta')
+        .map((event) => (event.type === 'text_delta' ? event.text : ''))
+        .join('');
+      expect(texts).toContain('Full answer');
+      expect(texts).not.toContain('Answer was cut short');
+      expect(events[events.length - 1]).toMatchObject({ stopReason: 'end_turn' });
+    } finally {
+      delete process.env.ROUTER_ENABLED;
+    }
+  });
 });
