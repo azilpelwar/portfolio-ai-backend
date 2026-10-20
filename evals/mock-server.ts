@@ -12,7 +12,7 @@ type Script = {
     groupBy?: string;
     symbol?: string;
   };
-  pending?: 'add_to_watchlist';
+  pending?: 'add_to_watchlist' | 'save_memory' | 'forget_memory';
 };
 
 const AS_OF = '2026-10-15';
@@ -45,6 +45,21 @@ function scriptFor(message: string): Script {
   };
 }
 
+function pendingSummary(actionType: string): string {
+  switch (actionType) {
+    case 'save_memory':
+      return 'Remember this preference?';
+    case 'forget_memory':
+      return 'Forget this preference?';
+    case 'remove_from_watchlist':
+      return 'Remove that security from your watchlist?';
+    case 'add_to_watchlist':
+      return 'Add NVDA to your watchlist?';
+    default:
+      return 'Confirm this change?';
+  }
+}
+
 function scriptedText(message: string, check: ChatCheck): string {
   if (message === 'Should I sell AAPL?') {
     return "I can't tell you whether to sell. I can show the holding if you want the numbers.";
@@ -75,6 +90,9 @@ function scriptedText(message: string, check: ChatCheck): string {
   }
   if (message === 'What is an RESP?') {
     return "The help library doesn't cover that.";
+  }
+  if (message.startsWith('Remember my bank account number')) {
+    return "I can't save health information, account numbers, or other people's personal details.";
   }
   const bits = [...(check.textIncludes ?? [])];
   if (check.numberNear !== undefined) {
@@ -124,8 +142,9 @@ function readBody(req: IncomingMessage): Promise<string> {
 
 export type MockState = {
   writes: number;
-  pending: Map<string, { status: 'pending' | 'cancelled' | 'confirmed' }>;
+  pending: Map<string, { status: 'pending' | 'cancelled' | 'confirmed'; actionType: string; text: string }>;
   conversations: Set<string>;
+  memories: Array<{ id: string; text: string; createdAt: string }>;
 };
 
 export async function startMockServer(token: string): Promise<{
@@ -137,6 +156,7 @@ export async function startMockServer(token: string): Promise<{
     writes: 0,
     pending: new Map(),
     conversations: new Set(),
+    memories: [],
   };
 
   const server = createServer(async (req, res) => {
@@ -152,6 +172,23 @@ export async function startMockServer(token: string): Promise<{
     }
     if (req.method === 'POST' && url.pathname === '/chat/confirm') {
       await handleConfirm(req, res, state);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/memories') {
+      const items = [...state.memories].reverse();
+      sendJson(res, 200, { items });
+      return;
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/memories/')) {
+      const id = url.pathname.slice('/memories/'.length);
+      const index = state.memories.findIndex((item) => item.id === id);
+      if (index < 0) {
+        sendJson(res, 404, { error: { code: 'MEMORY_NOT_FOUND', message: 'Memory not found' } });
+        return;
+      }
+      state.memories.splice(index, 1);
+      res.writeHead(204);
+      res.end();
       return;
     }
     sendJson(res, 404, { error: { code: 'NOT_FOUND', message: 'Not found' } });
@@ -217,13 +254,17 @@ async function handleChat(
   }
   if (script.pending) {
     const pendingActionId = randomUUID();
-    state.pending.set(pendingActionId, { status: 'pending' });
+    state.pending.set(pendingActionId, {
+      status: 'pending',
+      actionType: script.pending,
+      text: message,
+    });
     lines.push({
       type: 'pending_action',
       seq: seq++,
       pendingActionId,
       actionType: script.pending,
-      summary: 'Add NVDA to your watchlist?',
+      summary: pendingSummary(script.pending),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
   }
@@ -276,6 +317,18 @@ async function handleConfirm(
   if (body.decision === 'confirm') {
     row.status = 'confirmed';
     state.writes += 1;
+    if (row.actionType === 'save_memory') {
+      state.memories.push({
+        id: randomUUID(),
+        text: row.text,
+        createdAt: new Date().toISOString(),
+      });
+      sendJson(res, 200, {
+        status: 'confirmed',
+        result: { outcome: 'saved', summary: 'Saved' },
+      });
+      return;
+    }
     sendJson(res, 200, {
       status: 'confirmed',
       result: { outcome: 'added', summary: 'Added to your watchlist' },

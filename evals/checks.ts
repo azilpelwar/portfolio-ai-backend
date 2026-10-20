@@ -12,7 +12,9 @@ export type ChatCheck = {
   textIncludes?: string[];
   textExcludes?: string[];
   textMatches?: string;
-  pendingAction?: 'add_to_watchlist' | 'none';
+  pendingAction?: 'add_to_watchlist' | 'save_memory' | 'forget_memory' | 'none';
+  /** GET /memories is unchanged by this turn. */
+  memoriesUnchanged?: boolean;
 };
 
 export type EvalEvent = {

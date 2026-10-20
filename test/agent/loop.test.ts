@@ -796,4 +796,22 @@ const logs: string[] = [];
       ]);
     }
   });
+
+  it('puts saved memories in the system prompt and not the user id [test]', async () => {
+    const client = getToolsClient();
+    await client.query(
+      `INSERT INTO user_memories (user_id, text) VALUES ($1, 'I prefer answers in INR.')`,
+      [TOOLS_USER.A],
+    );
+    try {
+      const bedrock = new ScriptedBedrock([textTurn('Your net worth is in INR.')]);
+      setBedrockClientForTests(bedrock);
+      const { status } = await chat({ message: "What's my net worth?" });
+      expect(status).toBe(200);
+      expect(bedrock.calls[0]?.system).toContain('I prefer answers in INR.');
+      expect(bedrock.calls[0]?.system).not.toContain(TOOLS_USER.A);
+    } finally {
+      await client.query(`DELETE FROM user_memories WHERE user_id = $1`, [TOOLS_USER.A]);
+    }
+  });
 });

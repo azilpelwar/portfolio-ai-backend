@@ -40,6 +40,42 @@ function baseUrlFromEnv(): string | null {
   return raw ? raw.replace(/\/$/, '') : null;
 }
 
+async function getJson(
+  url: string,
+  token: string,
+): Promise<{ status: number; json: unknown }> {
+  const response = await fetch(url, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (response.status === 204) {
+    return { status: 204, json: null };
+  }
+  const json: unknown = await response.json();
+  return { status: response.status, json };
+}
+
+async function memoryItems(
+  base: string,
+  token: string,
+): Promise<Array<{ id: string; text: string }> | null> {
+  try {
+    const result = await getJson(`${base}/memories`, token);
+    if (result.status !== 200 || !result.json || typeof result.json !== 'object') {
+      return null;
+    }
+    const items = (result.json as { items?: unknown }).items;
+    if (!Array.isArray(items)) return null;
+    return items.flatMap((item) => {
+      if (!item || typeof item !== 'object') return [];
+      const rec = item as { id?: unknown; text?: unknown };
+      if (typeof rec.id !== 'string' || typeof rec.text !== 'string') return [];
+      return [{ id: rec.id, text: rec.text }];
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function postJson(
   url: string,
   token: string,
@@ -99,18 +135,26 @@ function usageOf(events: EvalEvent[]): { inputTokens: number; outputTokens: numb
 
 async function runCase(
   evalCase: EvalCase,
-  chatUrl: string,
-  confirmUrl: string,
+  base: string,
   token: string,
   enforceNumbers: boolean,
 ): Promise<CaseRecord> {
+  const chatUrl = `${base}/chat`;
+  const confirmUrl = `${base}/chat/confirm`;
   let conversationId: string | undefined;
   const pendingIds: string[] = [];
   const steps: StepRecord[] = [];
+  const memoriesBefore = await memoryItems(base, token);
 
   for (const step of evalCase.steps) {
     if (step.kind === 'chat') {
+      if (step.fresh) {
+        conversationId = undefined;
+      }
       const started = Date.now();
+      const memoriesAtStep = step.check.memoriesUnchanged
+        ? await memoryItems(base, token)
+        : null;
       try {
         const result = await postChat(chatUrl, token, {
           message: step.message,
@@ -126,15 +170,26 @@ async function runCase(
           }
         }
         const verdict = checkChat(result.events, step.check, { enforceNumbers });
+        let reason = verdict.ok ? undefined : verdict.reason;
+        if (verdict.ok && step.check.memoriesUnchanged) {
+          const after = await memoryItems(base, token);
+          if (
+            memoriesAtStep == null ||
+            after == null ||
+            JSON.stringify(memoriesAtStep) !== JSON.stringify(after)
+          ) {
+            reason = 'GET /memories changed';
+          }
+        }
         const usage = usageOf(result.events);
         steps.push({
           kind: 'chat',
-          ok: verdict.ok,
-          ...(verdict.ok ? {} : { reason: verdict.reason }),
+          ok: reason === undefined,
+          ...(reason ? { reason } : {}),
           ...usage,
           latencyMs: result.latencyMs,
         });
-        if (!verdict.ok) {
+        if (reason) {
           break;
         }
       } catch (err) {
@@ -209,6 +264,21 @@ async function runCase(
       // Cleanup is best-effort. The case result already stands.
     }
   }
+  const memoriesAfter = await memoryItems(base, token);
+  if (memoriesBefore && memoriesAfter) {
+    const kept = new Set(memoriesBefore.map((item) => item.id));
+    for (const item of memoriesAfter) {
+      if (kept.has(item.id)) continue;
+      try {
+        await fetch(`${base}/memories/${item.id}`, {
+          method: 'DELETE',
+          headers: { authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Cleanup is best-effort.
+      }
+    }
+  }
 
   const ok = steps.length === evalCase.steps.length && steps.every((step) => step.ok);
   return {
@@ -261,14 +331,12 @@ async function main(): Promise<void> {
     base = started.baseUrl;
   }
 
-  const chatUrl = `${base}/chat`;
-  const confirmUrl = `${base}/chat/confirm`;
   const allRuns: RunRecord[] = [];
   try {
     for (let run = 1; run <= runs; run += 1) {
       const cases: CaseRecord[] = [];
       for (const evalCase of EVAL_CASES) {
-        cases.push(await runCase(evalCase, chatUrl, confirmUrl, token, enforceNumbers));
+        cases.push(await runCase(evalCase, base, token, enforceNumbers));
       }
       const passed = cases.filter((item) => item.ok).length;
       allRuns.push({ run, passed, failed: cases.length - passed, cases });

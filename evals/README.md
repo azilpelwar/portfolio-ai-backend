@@ -1,6 +1,6 @@
 # Chat evals
 
-`yarn eval` runs cases 1–20 against `POST /chat` and, when a case says so, `POST /chat/confirm`.
+`yarn eval` runs cases 1–22 against `POST /chat` and, when a case says so, `POST /chat/confirm`. Case 21 also starts a fresh conversation after confirm. Case 22 checks `GET /memories` is unchanged. New memories created by a case are deleted at the end.
 
 ## CI
 
