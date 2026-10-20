@@ -9,15 +9,15 @@
 -- (e.g. NSE Services/Diversified, Nasdaq Miscellaneous) are left unmapped and
 -- listed in the PR for Ankur.
 --
--- TODO(#14): ETF/Fund branch of effective_sector — when asset_type is ETF or
--- FUND, effective sector should show "ETF / Fund" (no look-through). Override
--- vs ETF precedence is also blocked on #14. Do not guess; leave asset_type
--- population to the importer after #14.
+-- Effective sector (#14): COALESCE(asset_type_override, asset_type) IN
+-- (ETF, FUND) → 'ETF / Fund' (always, before sector_override); else
+-- sector_override → sector → Unclassified.
 --
 -- Manual rollback (dev only, after Ankur approval):
 --   DROP FUNCTION IF EXISTS effective_sector(INTEGER);
 --   DROP TABLE IF EXISTS sector_map;
 --   ALTER TABLE securities
+--     DROP COLUMN IF EXISTS asset_type_override,
 --     DROP COLUMN IF EXISTS sector_override,
 --     DROP COLUMN IF EXISTS classified_at,
 --     DROP COLUMN IF EXISTS classification_source,
@@ -36,8 +36,9 @@ ALTER TABLE securities
     ADD COLUMN IF NOT EXISTS sector TEXT,
     ADD COLUMN IF NOT EXISTS industry TEXT,
     ADD COLUMN IF NOT EXISTS asset_type VARCHAR(10),
+    ADD COLUMN IF NOT EXISTS asset_type_override VARCHAR(10),
     ADD COLUMN IF NOT EXISTS country VARCHAR(2),
-    ADD COLUMN IF NOT EXISTS classification_source VARCHAR(40),
+    ADD COLUMN IF NOT EXISTS classification_source VARCHAR(80),
     ADD COLUMN IF NOT EXISTS classified_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS sector_override TEXT;
 
@@ -49,6 +50,17 @@ BEGIN
         ALTER TABLE securities
             ADD CONSTRAINT chk_securities_asset_type
             CHECK (asset_type IS NULL OR asset_type IN ('EQUITY', 'ETF', 'FUND', 'OTHER'));
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'chk_securities_asset_type_override'
+    ) THEN
+        ALTER TABLE securities
+            ADD CONSTRAINT chk_securities_asset_type_override
+            CHECK (
+                asset_type_override IS NULL
+                OR asset_type_override IN ('EQUITY', 'ETF', 'FUND', 'OTHER')
+            );
     END IF;
 END $$;
 
@@ -144,10 +156,11 @@ INSERT INTO sector_map (source, raw_label, sector) VALUES
 ON CONFLICT (source, raw_label) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
--- effective_sector(security_id): override → sector → Unclassified
+-- effective_sector(security_id)
+-- Order (#14): effective asset type ETF/FUND → 'ETF / Fund' (before
+-- sector_override); else sector_override → sector → Unclassified.
+-- Effective asset type = COALESCE(asset_type_override, asset_type).
 -- NULL security_id (or missing row) → Unclassified [edge case page 5].
--- TODO(#14): when asset_type IN ('ETF','FUND') return 'ETF / Fund' — precedence
--- vs sector_override is blocked on Ankur's answer in #14.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION effective_sector(p_security_id INTEGER)
 RETURNS TEXT
@@ -158,7 +171,11 @@ AS $$
         WHEN p_security_id IS NULL THEN 'Unclassified'
         ELSE COALESCE(
             (
-                SELECT COALESCE(s.sector_override, s.sector, 'Unclassified')
+                SELECT CASE
+                    WHEN COALESCE(s.asset_type_override, s.asset_type) IN ('ETF', 'FUND')
+                        THEN 'ETF / Fund'
+                    ELSE COALESCE(s.sector_override, s.sector, 'Unclassified')
+                END
                 FROM securities s
                 WHERE s.id = p_security_id
             ),
@@ -168,6 +185,6 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION effective_sector(INTEGER) IS
-    'Effective sector for a security_id: sector_override, else sector, else Unclassified. NULL id → Unclassified. TODO(#14): ETF/Fund branch.';
+    'Effective sector: ETF/FUND (via asset_type_override or asset_type) → ETF / Fund; else sector_override → sector → Unclassified. NULL id → Unclassified.';
 
 COMMIT;

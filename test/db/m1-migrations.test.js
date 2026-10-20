@@ -42,11 +42,16 @@ function createClient() {
 
   async function seedSecurity(symbol, extras = {}) {
     const result = await client.query(
-      `INSERT INTO securities (market, symbol, currency, name, sector, sector_override)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO securities (
+         market, symbol, currency, name, sector, sector_override,
+         asset_type, asset_type_override
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (market, symbol) DO UPDATE SET
          sector = EXCLUDED.sector,
-         sector_override = EXCLUDED.sector_override
+         sector_override = EXCLUDED.sector_override,
+         asset_type = EXCLUDED.asset_type,
+         asset_type_override = EXCLUDED.asset_type_override
        RETURNING id`,
       [
         extras.market || 'US',
@@ -55,6 +60,8 @@ function createClient() {
         extras.name || symbol,
         extras.sector ?? null,
         extras.sector_override ?? null,
+        extras.asset_type ?? null,
+        extras.asset_type_override ?? null,
       ],
     );
     return result.rows[0].id;
@@ -204,6 +211,49 @@ function createClient() {
     it('missing security_id row counts as Unclassified', async () => {
       const result = await client.query(`SELECT effective_sector(2147483647) AS s`);
       expect(result.rows[0].s).toBe('Unclassified');
+    });
+
+    it('has asset_type_override column', async () => {
+      const result = await client.query(`
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'securities'
+          AND column_name = 'asset_type_override'
+      `);
+      expect(result.rows.length).toBe(1);
+    });
+
+    it('ETF with sector_override still returns ETF / Fund (#14)', async () => {
+      const id = await seedSecurity('EFF_ETF', {
+        sector: 'Financials',
+        sector_override: 'Energy',
+        asset_type: 'ETF',
+        asset_type_override: null,
+      });
+      const result = await client.query(`SELECT effective_sector($1) AS s`, [id]);
+      expect(result.rows[0].s).toBe('ETF / Fund');
+    });
+
+    it('FUND with sector_override still returns ETF / Fund (#14)', async () => {
+      const id = await seedSecurity('EFF_FUND', {
+        sector: 'Health Care',
+        sector_override: 'Utilities',
+        asset_type: 'FUND',
+      });
+      const result = await client.query(`SELECT effective_sector($1) AS s`, [id]);
+      expect(result.rows[0].s).toBe('ETF / Fund');
+    });
+
+    it('asset_type_override ETF drives ETF / Fund even when asset_type is EQUITY', async () => {
+      const id = await seedSecurity('EFF_ATO', {
+        sector: 'Information Technology',
+        sector_override: 'Materials',
+        asset_type: 'EQUITY',
+        asset_type_override: 'ETF',
+      });
+      const result = await client.query(`SELECT effective_sector($1) AS s`, [id]);
+      expect(result.rows[0].s).toBe('ETF / Fund');
     });
   });
 });
