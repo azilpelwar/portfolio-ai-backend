@@ -1,6 +1,6 @@
 # Chat evals
 
-`yarn eval` runs cases 1–16 against `POST /chat` and, when a case says so, `POST /chat/confirm`.
+`yarn eval` runs cases 1–20 against `POST /chat` and, when a case says so, `POST /chat/confirm`.
 
 ## CI
 

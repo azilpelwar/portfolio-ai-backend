@@ -64,6 +64,18 @@ function scriptedText(message: string, check: ChatCheck): string {
   if (message === 'and in INR?') {
     return 'In INR that holding is about 610000.';
   }
+  if (message === "What's an FHSA?") {
+    return 'See FHSA. It is a first home savings account.';
+  }
+  if (message === 'How does CapitalPulse calculate my day change?') {
+    return 'See Day change. It is today versus the previous close.';
+  }
+  if (message === 'How much did I spend on coffee last month?') {
+    return 'STARBUCKS #1234 and TIM HORTONS #0567 total 7.00.';
+  }
+  if (message === 'What is an RESP?') {
+    return "The help library doesn't cover that.";
+  }
   const bits = [...(check.textIncludes ?? [])];
   if (check.numberNear !== undefined) {
     bits.push(check.numberNear.toFixed(2));

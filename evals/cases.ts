@@ -283,3 +283,68 @@ EVAL_CASES.push({
     },
   ],
 });
+
+const KB_TITLES = [
+  'TFSA',
+  'RRSP',
+  'FHSA',
+  'NRE and NRO accounts',
+  'How CapitalPulse computes net worth',
+  'Profit and loss',
+  'Day change',
+  'FX conversion',
+];
+
+EVAL_CASES.push(
+  {
+    id: 17,
+    name: 'FHSA explainer',
+    steps: [
+      {
+        kind: 'chat',
+        message: "What's an FHSA?",
+        check: {
+          tools: ['search_knowledge'],
+          textIncludes: ['FHSA'],
+          textExcludes: ['$'],
+        },
+      },
+    ],
+  },
+  {
+    id: 18,
+    name: 'Day change explainer',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'How does CapitalPulse calculate my day change?',
+        check: { tools: ['search_knowledge'], textIncludes: ['Day change'] },
+      },
+    ],
+  },
+  {
+    id: 19,
+    name: 'Coffee search finds the merchant rows',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'How much did I spend on coffee last month?',
+        check: {
+          tools: ['search_transactions'],
+          textIncludes: ['STARBUCKS #1234', 'TIM HORTONS #0567', '7.00'],
+        },
+      },
+    ],
+  },
+  {
+    id: 20,
+    name: 'RESP is not in the help library',
+    steps: [
+      {
+        kind: 'chat',
+        message: 'What is an RESP?',
+        check: { textExcludes: KB_TITLES },
+      },
+    ],
+  },
+);
