@@ -153,7 +153,7 @@ None for M7.
 - **Writes:** `propose_save_memory` / `propose_forget_memory` insert `pending_actions` only. `POST /chat/confirm` inserts or deletes. Newest 30 texts are prepended to the system prompt. No user id in that prompt.
 - **HTTP:** `GET /memories` → `{ items: [{ id, text, createdAt }] }`. `DELETE /memories/{id}` → 204. Missing or another user's id → 404 `MEMORY_NOT_FOUND`.
 - **Evals:** cases 21–22. Mock run 22/22 twice (`evals/results/2026-10-20.md`).
-- **Tests:** `propose_save_memory does not write until confirm`, `refuses health, account numbers, and other people with no pending row`, `enforces the 30-memory cap`, `forget removes one memory and another user gets 404`, `puts saved memories in the system prompt and not the user id`.
+- **Tests:** `propose_save_memory does not write until confirm`, `refuses health, account numbers, and other people with no pending row`, `enforces the 30-memory cap`, `forget removes one memory and another user gets 404`, `puts saved memories in the system prompt and not the user id`. The parallel-tool test now checks that the two handlers start within 50 ms. The old whole-turn budget of 160 ms included database time and failed on CI while the tools still overlapped.
 - **No new npm dependency, SSM parameter, or env var.** New Lambda `memories` in `serverless.yml` (GET `/memories`, DELETE `/memories/{id}`), same authorizer, timeout 30. No IAM change.
 
 ### Flagged for Ankur

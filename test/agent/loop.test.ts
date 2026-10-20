@@ -340,9 +340,7 @@ const logs: string[] = [];
         textTurn('both'),
       ]),
     );
-    const started = Date.now();
     await chat({ message: 'two tools' });
-    expect(Date.now() - started).toBeLessThan(160);
     expect(starts).toHaveLength(2);
     expect(Math.abs(starts[0]! - starts[1]!)).toBeLessThan(50);
   });
