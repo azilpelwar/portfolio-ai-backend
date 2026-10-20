@@ -442,10 +442,11 @@ describe('isDowngrade', () => {
           sector: 'Financials',
           classification_source: 'rule:4:stock_list:nasdaq',
         }),
+        // OTHER would wipe stored EQUITY — false only because rule 2 is exempt.
         decision({
-          assetType: 'ETF',
+          assetType: 'OTHER',
           rule: 'rule:2:broker',
-          sector: null,
+          sector: 'Unclassified',
         }),
       ),
     ).toBe(false);

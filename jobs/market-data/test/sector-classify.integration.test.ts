@@ -831,8 +831,49 @@ function mockS3(
     expect(skippedOwned).toHaveLength(1);
     expect(skippedOwned[0]?.id).toBe(id);
     expect(skippedOwned[0]?.source).toBe('nasdaq');
-    expect(skippedOwned[0]?.reason.startsWith('would downgrade')).toBe(true);
-    expect(skippedOwned[0]?.reason).not.toBe('not in snapshot');
+    expect(skippedOwned[0]?.reason).toBe('would downgrade (unmapped label)');
+    expect(await rowSnapshot(id)).toEqual(before);
+  });
+
+  it('INE symbol hit without ISIN hit is would downgrade (no ISIN hit)', async () => {
+    const suffix = Date.now().toString().slice(-5);
+    const symbol = `NOISIN${suffix}`;
+    const securityIsin = `INEA${suffix}XXXX`.slice(0, 12);
+    const snapshotIsin = `INEB${suffix}YYYY`.slice(0, 12);
+    const id = await seedSecurity({
+      market: 'IN',
+      symbol,
+      isin: securityIsin,
+      name: 'Symbol Only India Co',
+      sector: 'Financials',
+      asset_type: 'EQUITY',
+      classification_source: 'rule:3:isin_india',
+      classified_at: new Date('2026-08-01T00:00:00Z'),
+      country: 'IN',
+      industry: 'Banks',
+    });
+    const before = await rowSnapshot(id);
+    const nseCsv = [
+      'Company Name,Industry,Symbol,Series,ISIN Code',
+      `Symbol Only India Co,Information Technology,${symbol},EQ,${snapshotIsin}`,
+      '',
+    ].join('\n');
+    const objects = new Map([
+      [
+        'sector-sources/nse/2026-10.csv',
+        { body: Buffer.from(nseCsv, 'utf8'), lastModified: new Date() },
+      ],
+    ]);
+
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
+    );
+
+    const skippedOwned = ownedSkipped(report);
+    expect(skippedOwned).toHaveLength(1);
+    expect(skippedOwned[0]?.id).toBe(id);
+    expect(skippedOwned[0]?.source).toBe('nse');
+    expect(skippedOwned[0]?.reason).toBe('would downgrade (no ISIN hit)');
     expect(await rowSnapshot(id)).toEqual(before);
   });
 });

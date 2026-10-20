@@ -148,7 +148,9 @@ function emptySourceStats(
  * classified and `isDowngrade` says the new decision would wipe a real
  * asset_type/sector, keep the stored row byte-identical and report skipped.
  * Reason is `not in snapshot` only when the security is absent from that
- * source's stock list; otherwise `would downgrade` (optionally with detail).
+ * source's stock list. An INE equity with a symbol hit but no ISIN hit is
+ * `would downgrade (no ISIN hit)`. An in-snapshot Unclassified sector is
+ * `would downgrade (unmapped label)`. Otherwise `would downgrade`.
  * Upgrades, rule 1/2 overrides, and ETF/FUND reclassifications still apply.
  * Dry-run makes the same keep-or-write decision (no DB writes).
  */
@@ -295,11 +297,18 @@ export async function runSectorClassify(
       // Never downgrade an already-classified row; upgrades / ETF/FUND still apply.
       if (isDowngrade(security, decision)) {
         const inSnapshot = isInStockSnapshot(security, indexes, stockSource);
-        const reason = inSnapshot
-          ? decision.sector === 'Unclassified' || decision.sector == null
-            ? 'would downgrade (unmapped label)'
-            : 'would downgrade'
-          : 'not in snapshot';
+        const isinHit =
+          security.isin != null &&
+          indexes.byIsin.get(security.isin.toUpperCase())?.source === stockSource;
+        const reason = !inSnapshot
+          ? 'not in snapshot'
+          : decision.rule === 'rule:3:isin_india' &&
+              decision.assetType === 'EQUITY' &&
+              !isinHit
+            ? 'would downgrade (no ISIN hit)'
+            : decision.sector === 'Unclassified' || decision.sector == null
+              ? 'would downgrade (unmapped label)'
+              : 'would downgrade';
         report.skipped.push({
           id: security.id,
           market: security.market,
