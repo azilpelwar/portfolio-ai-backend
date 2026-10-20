@@ -185,6 +185,27 @@ None for M8.
 
 None for M9.
 
+## M10 — benchmarks and /analyze removal
+
+- **Commits:** `d590d97` `feat(m10): benchmark chart and drop the /analyze route` through `07aca73` `test(m10): benchmark footnote, price universe, and eval case 23`.
+- **Prices:** each market-data sync upserts SPY (US), XIU (CA, Yahoo `XIU.TO`), and NIFTYBEES (IN, Yahoo `NIFTYBEES.NS`) and includes them in the price universe even when nobody holds them.
+- **Chart:** `net_worth_vs_benchmark` is a percent line. `y` is net-worth change from the first point. `b` is the matching benchmark (USD→SPY, CAD→XIU, INR→NIFTYBEES). Footnote: "Net worth change includes deposits and withdrawals; not a like-for-like return."
+- **Tests:** `net_worth_vs_benchmark is percent change with the deposits footnote`. Market-data sync inserts at least the three benchmark rows.
+- **Eval case 23** passes on the mock (23/23). "This year" is checked as range `1Y`.
+- **Route:** `portfolioAnalyzer` / `POST /analyze` is gone from `serverless.yml`. The handler file is still on disk.
+- **No new migration, dependency, SSM parameter, or IAM change.**
+
+### Flagged for Ankur
+
+- Follow-up chips are not a page-3 stream event. They stay a frontend concern.
+- `src/functions/portfolio-analyzer/index.js` is still the `package.json` `main`. Docs and the frontend `API_CONFIG.ENDPOINTS.ANALYZE` still name `/analyze`. Nothing in backend request code calls it.
+- "This year" is the `1Y` range, not calendar year-to-date.
+
+### Questions for Ankur
+
+None for M10.
+
+
 
 
 
