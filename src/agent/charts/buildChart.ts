@@ -180,6 +180,61 @@ async function missingPriceFootnote(
 }
 
 /**
+ * True when a priced lot cannot convert into `targetCurrency` (no rate or
+ * lookback older than 5 days). Same treatment as a missing rate (B10 / N33).
+ */
+async function hasPricedFxUnavailable(
+  db: ToolDb,
+  userId: string,
+  targetCurrency: string,
+  asOf: string,
+): Promise<boolean> {
+  const valueConverted = convertAmountSql(
+    'h.shares * h.current_price',
+    'h.currency',
+    '$2::text',
+    'COALESCE(sp.price_date, $3::date)',
+  );
+  const result = await db.query(
+    `SELECT 1
+       FROM holdings h
+       LEFT JOIN LATERAL (
+         SELECT p.price_date
+           FROM security_prices p
+          WHERE h.security_id IS NOT NULL
+            AND p.security_id = h.security_id
+          ORDER BY p.price_date DESC
+          LIMIT 1
+       ) sp ON true
+      WHERE h.user_id = $1
+        AND h.shares > 0
+        AND h.current_price IS NOT NULL
+        AND (${valueConverted}) IS NULL
+      LIMIT 1`,
+    [userId, targetCurrency, asOf],
+  );
+  return result.rows.length > 0;
+}
+
+async function pushFxUnavailableFootnote(
+  db: ToolDb,
+  userId: string,
+  currencies: readonly string[],
+  asOf: string,
+  footnotes: string[],
+): Promise<void> {
+  if (footnotes.includes(FOOTNOTE_FX_UNAVAILABLE)) {
+    return;
+  }
+  for (const currency of currencies) {
+    if (await hasPricedFxUnavailable(db, userId, currency, asOf)) {
+      footnotes.push(FOOTNOTE_FX_UNAVAILABLE);
+      return;
+    }
+  }
+}
+
+/**
  * Label for a holdings_bar / dual-listed slice. When the same bare symbol
  * appears more than once in the ranked set, use the retryAs exchange suffix.
  */
@@ -708,6 +763,14 @@ async function buildAllocationChart(
   if (DISPLAY_CURRENCIES.every((c) => series[c]!.length === 0)) {
     footnotes.push('No holdings found for this account.');
   }
+  // B10: priced lots with null FX in any display currency → footnote.
+  await pushFxUnavailableFootnote(
+    db,
+    ctx.userId,
+    DISPLAY_CURRENCIES,
+    asOf,
+    footnotes,
+  );
   const missingPrice = await missingPriceFootnote(db, ctx.userId);
   if (missingPrice) {
     footnotes.push(missingPrice);
@@ -827,6 +890,14 @@ async function buildHoldingsBarChart(
     label: labels.get(meta.groupKey) ?? meta.symbol,
   }));
 
+  // B10: priced lot with null FX in the ranking currency (EUR / stale rate).
+  await pushFxUnavailableFootnote(
+    db,
+    ctx.userId,
+    [defaultCurrency],
+    asOf,
+    footnotes,
+  );
   const missingPrice = await missingPriceFootnote(db, ctx.userId);
   if (missingPrice) {
     footnotes.push(missingPrice);

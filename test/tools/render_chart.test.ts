@@ -314,6 +314,49 @@ const ALLOCATION_SECTOR_EXPECTED = {
     }
   });
 
+  it('EUR lot dropped from holdings_bar + allocation with FOOTNOTE_FX_UNAVAILABLE [B10]', async () => {
+    const client = getToolsClient();
+    try {
+      // Priced EUR lot — no EUR→CAD rate within lookback (same pattern as N3).
+      await client.query(
+        `INSERT INTO holdings (
+           user_id, portfolio_id, symbol, company_name, shares, average_price,
+           current_price, currency, broker_source, security_id, total_invested, current_value
+         )
+         SELECT 'user_tools_a', p.id, 'TAAPL', 'EUR lot B10', 1, 10, 10, 'EUR',
+                'manual_b10', s.id, 10, 10
+           FROM portfolios p
+           JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
+          WHERE p.user_id = 'user_tools_a'`,
+      );
+
+      const bar = await render({ kind: 'holdings_bar' });
+      const barChart = ChartPayloadSchema.parse(bar.chart);
+      expect(barChart.footnotes).toContain(FOOTNOTE_FX_UNAVAILABLE);
+      // EUR value must not inflate TAAPL (still 10 × 190 × 1.36).
+      expect(barChart.series.CAD!.find((p) => p.x === 'TAAPL')?.y).toBeCloseTo(
+        2584,
+        2,
+      );
+
+      const alloc = await render({
+        kind: 'allocation',
+        groupBy: 'holding',
+      });
+      const allocChart = ChartPayloadSchema.parse(alloc.chart);
+      expect(allocChart.footnotes).toContain(FOOTNOTE_FX_UNAVAILABLE);
+      expect(allocChart.series.CAD!.find((p) => p.x === 'TAAPL')?.y).toBeCloseTo(
+        2584,
+        2,
+      );
+    } finally {
+      await client.query(
+        `DELETE FROM holdings
+          WHERE user_id = 'user_tools_a' AND broker_source = 'manual_b10'`,
+      );
+    }
+  });
+
   it('holdings_bar sums lots that share security_id (no double count) [N32]', async () => {
     const client = getToolsClient();
     try {
