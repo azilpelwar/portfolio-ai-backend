@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPool, type DbPool } from '../src/db.js';
 import { runSectorClassify } from '../src/sectors/sector-classify.js';
 import type { SectorS3 } from '../src/sectors/s3.js';
@@ -58,6 +58,10 @@ function mockS3(
     DB_APPLICATION_NAME: 'sector-classify-it',
   };
 
+  /** Test-owned rows — deleted in afterEach so seeds never leak. */
+  const ownedSecurityIds: number[] = [];
+  const ownedJobRunIds: number[] = [];
+
   beforeAll(async () => {
     pool = createPool({
       DB_HOST: env.DB_HOST,
@@ -70,9 +74,37 @@ function mockS3(
     });
   });
 
+  afterEach(async () => {
+    if (ownedSecurityIds.length > 0) {
+      await pool.query(`DELETE FROM securities WHERE id = ANY($1::int[])`, [ownedSecurityIds]);
+      ownedSecurityIds.length = 0;
+    }
+    if (ownedJobRunIds.length > 0) {
+      await pool.query(`DELETE FROM job_runs WHERE id = ANY($1::bigint[])`, [ownedJobRunIds]);
+      ownedJobRunIds.length = 0;
+    }
+  });
+
   afterAll(async () => {
     await pool?.end();
   });
+
+  async function trackJobRuns<T>(fn: () => Promise<T>): Promise<T> {
+    const before = await pool.query<{ id: string }>(
+      `SELECT id::text AS id FROM job_runs WHERE job_name = 'sector_classify'`,
+    );
+    const beforeIds = new Set(before.rows.map((r) => r.id));
+    const result = await fn();
+    const after = await pool.query<{ id: string }>(
+      `SELECT id::text AS id FROM job_runs WHERE job_name = 'sector_classify'`,
+    );
+    for (const row of after.rows) {
+      if (!beforeIds.has(row.id)) {
+        ownedJobRunIds.push(Number(row.id));
+      }
+    }
+    return result;
+  }
 
   async function seedSecurity(partial: {
     market: 'IN' | 'US' | 'CA';
@@ -127,7 +159,9 @@ function mockS3(
         partial.classified_at ?? null,
       ],
     );
-    return result.rows[0]!.id;
+    const id = result.rows[0]!.id;
+    ownedSecurityIds.push(id);
+    return id;
   }
 
   async function rowSnapshot(id: number): Promise<Record<string, unknown>> {
@@ -151,7 +185,7 @@ function mockS3(
       classified_at: new Date('2026-01-15T00:00:00Z'),
       country: 'IN',
     });
-    // Must match a symbol in nasdaq_sample.csv so rule 4 can classify it.
+    // Must match a symbol in the inline nasdaq CSV so rule 4 can classify it.
     const usSymbol = `OKNAS${Date.now().toString().slice(-6)}`;
     const usId = await seedSecurity({
       market: 'US',
@@ -184,21 +218,13 @@ function mockS3(
         },
       ],
     ]);
-    // Ensure sector_map has Technology → IT for nasdaq
-    await pool.query(
-      `INSERT INTO sector_map (source, raw_label, sector) VALUES
-         ('nasdaq', 'Technology', 'Information Technology')
-       ON CONFLICT DO NOTHING`,
-    );
 
     const jobRunsBefore = await pool.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM job_runs`,
     );
 
-    const { report } = await runSectorClassify(
-      pool,
-      { dryRun: false, mode: 'all' },
-      { s3: mockS3(objects), env },
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
     );
 
     const afterIn = await rowSnapshot(inId);
@@ -234,10 +260,8 @@ function mockS3(
       // no tmx snapshot
     ]);
 
-    const { report } = await runSectorClassify(
-      pool,
-      { dryRun: false, mode: 'all' },
-      { s3: mockS3(objects), env },
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
     );
 
     const after = await rowSnapshot(caId);
@@ -320,8 +344,15 @@ function mockS3(
 
   it('indiaIsinMatches counts NSE ISIN hits (dry-run and apply)', async () => {
     // Snapshot symbol FXCO1; security symbol differs so the match is by ISIN only.
-    const fakeIsin = 'INEZZZA01017';
-    const securitySymbol = `ISINONLY${Date.now().toString().slice(-8)}`;
+    // Unique fake ISIN per run so a leftover row cannot violate uq_securities_isin.
+    const suffix = Date.now().toString().slice(-6);
+    const fakeIsin = `INEZZZ${suffix}`.slice(0, 12);
+    const securitySymbol = `ISINONLY${suffix}`;
+    const nseCsv = [
+      'Company Name,Industry,Symbol,Series,ISIN Code',
+      `Fixture Co One Ltd,Information Technology,FXCO1,EQ,${fakeIsin}`,
+      '',
+    ].join('\n');
     const id = await seedSecurity({
       market: 'IN',
       symbol: securitySymbol,
@@ -333,27 +364,16 @@ function mockS3(
       classified_at: null,
       country: 'IN',
     });
-    await pool.query(
-      `INSERT INTO sector_map (source, raw_label, sector) VALUES
-         ('nse', 'Information Technology', 'Information Technology')
-       ON CONFLICT DO NOTHING`,
-    );
 
     const objects = new Map([
       [
         'sector-sources/nse/2026-10.csv',
-        { body: fixture('nse_isin_match.csv'), lastModified: new Date() },
+        { body: Buffer.from(nseCsv, 'utf8'), lastModified: new Date() },
       ],
     ]);
 
-    const expectedIsinHits = await pool.query<{ n: string }>(
-      `SELECT COUNT(*)::text AS n FROM securities
-       WHERE market = 'IN'
-         AND isin IS NOT NULL
-         AND (isin LIKE 'INE%' OR isin LIKE 'INF%')`,
-    );
-    const expectedCount = Number(expectedIsinHits.rows[0]!.n);
-    expect(expectedCount).toBeGreaterThanOrEqual(1);
+    // With per-test cleanup, only this seeded INE row should match.
+    const expectedCount = 1;
 
     for (const dryRun of [true, false]) {
       // Re-seed classified_at NULL before apply so both modes see the row.
@@ -365,10 +385,8 @@ function mockS3(
         );
       }
 
-      const { report } = await runSectorClassify(
-        pool,
-        { dryRun, mode: 'all' },
-        { s3: mockS3(objects), env },
+      const { report } = await trackJobRuns(() =>
+        runSectorClassify(pool, { dryRun, mode: 'all' }, { s3: mockS3(objects), env }),
       );
 
       const nse = report.bySource.find((s) => s.source === 'nse');
@@ -387,33 +405,32 @@ function mockS3(
   });
 
   it('apply respects sector_override and never overwrites it (main UPDATE path)', async () => {
-    // Matching nasdaq fixture row — AAPL in nasdaq_sample.csv
+    // Unique symbol matching an inline nasdaq row — avoid clobbering shared AAPL.
+    const symbol = `OVRD${Date.now().toString().slice(-8)}`;
     const id = await seedSecurity({
       market: 'US',
-      symbol: 'AAPL',
+      symbol,
       sector: 'Financials',
       sector_override: 'Energy',
       asset_type: null,
       asset_type_override: null,
       classified_at: null,
-      name: 'Apple Inc',
+      name: 'Override Test Co',
     });
-    await pool.query(
-      `INSERT INTO sector_map (source, raw_label, sector) VALUES
-         ('nasdaq', 'Technology', 'Information Technology')
-       ON CONFLICT DO NOTHING`,
-    );
+    const nasdaqCsv = [
+      'symbol,name,sector,industry,country',
+      `${symbol},Override Test Co,Technology,Software,United States`,
+      '',
+    ].join('\n');
     const objects = new Map([
       [
         'sector-sources/nasdaq/2026-10.csv',
-        { body: fixture('nasdaq_sample.csv'), lastModified: new Date() },
+        { body: Buffer.from(nasdaqCsv, 'utf8'), lastModified: new Date() },
       ],
     ]);
 
-    await runSectorClassify(
-      pool,
-      { dryRun: false, mode: 'all' },
-      { s3: mockS3(objects), env },
+    await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
     );
 
     const after = await rowSnapshot(id);
@@ -423,5 +440,116 @@ function mockS3(
     // auto sector may refresh; override column must not change
     const eff = await pool.query<{ s: string }>(`SELECT effective_sector($1) AS s`, [id]);
     expect(eff.rows[0]!.s).toBe('Energy');
+  });
+
+  it('already-classified US missing from valid nasdaq snapshot stays byte-identical (not in snapshot)', async () => {
+    const symbol = `MISSUS${Date.now().toString().slice(-8)}`;
+    const id = await seedSecurity({
+      market: 'US',
+      symbol,
+      name: 'Missing From Nasdaq Fixture Co',
+      sector: 'Financials',
+      asset_type: 'EQUITY',
+      classification_source: 'rule:4:stock_list:nasdaq',
+      classified_at: new Date('2026-02-01T12:00:00Z'),
+      country: 'US',
+      industry: 'Banks',
+    });
+    const before = await rowSnapshot(id);
+    // Valid nasdaq snapshot that does not contain this symbol.
+    const objects = new Map([
+      [
+        'sector-sources/nasdaq/2026-10.csv',
+        { body: fixture('nasdaq_sample.csv'), lastModified: new Date() },
+      ],
+    ]);
+
+    for (const dryRun of [true, false]) {
+      const { report } = await trackJobRuns(() =>
+        runSectorClassify(pool, { dryRun, mode: 'all' }, { s3: mockS3(objects), env }),
+      );
+
+      expect(
+        report.skipped.some(
+          (s) => s.id === id && s.source === 'nasdaq' && s.reason === 'not in snapshot',
+        ),
+      ).toBe(true);
+      expect(report.bySource.find((s) => s.source === 'nasdaq')?.skipped).toBeGreaterThanOrEqual(1);
+      expect(report.otherSecurities.some((s) => s.id === id)).toBe(false);
+      expect(await rowSnapshot(id)).toEqual(before);
+    }
+  });
+
+  it('already-classified INE missing from valid nse snapshot stays byte-identical (not in snapshot)', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const fakeIsin = `INEKEEP${suffix}`.slice(0, 12);
+    const symbol = `KEEPIN${suffix}`;
+    const id = await seedSecurity({
+      market: 'IN',
+      symbol,
+      isin: fakeIsin,
+      name: 'Keep Existing India Fixture Ltd',
+      sector: 'Financials',
+      asset_type: 'EQUITY',
+      classification_source: 'rule:3:isin_india',
+      classified_at: new Date('2026-03-01T08:00:00Z'),
+      country: 'IN',
+      industry: 'Banks',
+    });
+    const before = await rowSnapshot(id);
+    // Valid NSE snapshot — neither symbol nor fake ISIN appears in nse_sample.csv.
+    const objects = new Map([
+      [
+        'sector-sources/nse/2026-10.csv',
+        { body: fixture('nse_sample.csv'), lastModified: new Date() },
+      ],
+    ]);
+
+    for (const dryRun of [true, false]) {
+      const { report } = await trackJobRuns(() =>
+        runSectorClassify(pool, { dryRun, mode: 'all' }, { s3: mockS3(objects), env }),
+      );
+
+      expect(
+        report.skipped.some(
+          (s) => s.id === id && s.source === 'nse' && s.reason === 'not in snapshot',
+        ),
+      ).toBe(true);
+      expect(report.bySource.find((s) => s.source === 'nse')?.skipped).toBeGreaterThanOrEqual(1);
+      expect(report.otherSecurities.some((s) => s.id === id)).toBe(false);
+      expect(await rowSnapshot(id)).toEqual(before);
+      expect(before.sector).toBe('Financials');
+    }
+  });
+
+  it('never-classified missing from valid snapshot falls to OTHER', async () => {
+    const symbol = `NEVER${Date.now().toString().slice(-8)}`;
+    const id = await seedSecurity({
+      market: 'US',
+      symbol,
+      name: 'Never Classified Missing Co',
+      sector: null,
+      asset_type: null,
+      classified_at: null,
+    });
+    const objects = new Map([
+      [
+        'sector-sources/nasdaq/2026-10.csv',
+        { body: fixture('nasdaq_sample.csv'), lastModified: new Date() },
+      ],
+    ]);
+
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
+    );
+
+    const after = await rowSnapshot(id);
+    expect(after.asset_type).toBe('OTHER');
+    expect(after.sector).toBe('Unclassified');
+    expect(after.classification_source).toBe('rule:6:other');
+    expect(after.classified_at).not.toBeNull();
+    expect(report.byRule['rule:6:other']).toBeGreaterThanOrEqual(1);
+    expect(report.otherSecurities.some((s) => s.id === id)).toBe(true);
+    expect(report.skipped.some((s) => s.id === id)).toBe(false);
   });
 });

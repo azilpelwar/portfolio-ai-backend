@@ -261,6 +261,23 @@ describe('asset-type rules 1–6', () => {
     expect(d.sector).toBe('Unclassified');
   });
 
+  it('rule 3 INE without snapshot ISIN hit falls through to OTHER', () => {
+    const d = decideAssetType(
+      security({
+        id: 81,
+        market: 'IN',
+        symbol: 'NOTONSE',
+        isin: 'INEORPH01017',
+        classified_at: null,
+      }),
+      emptyIndexes,
+      () => null,
+    );
+    expect(d.rule).toBe('rule:6:other');
+    expect(d.assetType).toBe('OTHER');
+    expect(d.sector).toBe('Unclassified');
+  });
+
   it('name heuristics never assign a type (suggestions only)', () => {
     expect(nameTypeSuggestion('Foo ETF Bar')).toBe('ETF');
     expect(nameTypeSuggestion('NIFTYBEES')).toBe('BEES');
