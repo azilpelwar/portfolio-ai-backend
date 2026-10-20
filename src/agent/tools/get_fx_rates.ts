@@ -12,7 +12,7 @@ import {
   startDateForRange,
   type HistoryRange,
 } from './shared/range.js';
-import { runInReadOnlyTx } from './shared/readOnly.js';
+import { withReadOnlyTx } from './shared/readOnly.js';
 
 export const getFxRatesInput = z
   .object({
@@ -37,7 +37,7 @@ async function handleGetFxRates(
   input: GetFxRatesInput,
   ctx: ToolContext,
 ): Promise<unknown> {
-  return runInReadOnlyTx(ctx.db, async (db) => {
+  return withReadOnlyTx(ctx.db, async (db) => {
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(rate_date)::text FROM fx_rates),

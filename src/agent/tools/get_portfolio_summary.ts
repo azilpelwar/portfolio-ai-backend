@@ -10,7 +10,7 @@ import { toolResult } from './result.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
 import { roundDisplay, toIsoDate } from './shared/footnotes.js';
-import { runInReadOnlyTx } from './shared/readOnly.js';
+import { withReadOnlyTx } from './shared/readOnly.js';
 
 export const getPortfolioSummaryInput = z
   .object({
@@ -41,7 +41,7 @@ async function handleGetPortfolioSummary(
 ): Promise<unknown> {
   const currency = resolveDisplayCurrency(input.currency, ctx);
 
-  return runInReadOnlyTx(ctx.db, async (db) => {
+  return withReadOnlyTx(ctx.db, async (db) => {
     const valueConverted = convertAmountSql(
       'h.shares * h.current_price',
       'h.currency',

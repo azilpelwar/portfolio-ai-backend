@@ -43,7 +43,7 @@ export {
   resolveSymbol,
   roundDisplay,
   roundDisplayOrNull,
-  runInReadOnlyTx,
+  withReadOnlyTx,
   SERIES_POINT_CAP,
   startDateForRange,
   toIsoDate,

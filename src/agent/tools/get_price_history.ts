@@ -13,7 +13,7 @@ import {
   startDateForRange,
   type HistoryRange,
 } from './shared/range.js';
-import { runInReadOnlyTx } from './shared/readOnly.js';
+import { withReadOnlyTx } from './shared/readOnly.js';
 import { resolveSymbol } from './shared/symbols.js';
 
 export const getPriceHistoryInput = z
@@ -36,7 +36,7 @@ async function handleGetPriceHistory(
   input: GetPriceHistoryInput,
   ctx: ToolContext,
 ): Promise<unknown> {
-  return runInReadOnlyTx(ctx.db, async (db) => {
+  return withReadOnlyTx(ctx.db, async (db) => {
     const resolved = await resolveSymbol(db, input.symbol);
     if (!resolved.ok) {
       return { error: resolved.error };

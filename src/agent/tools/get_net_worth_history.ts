@@ -21,7 +21,7 @@ import {
   startDateForRange,
   type HistoryRange,
 } from './shared/range.js';
-import { runInReadOnlyTx } from './shared/readOnly.js';
+import { withReadOnlyTx } from './shared/readOnly.js';
 
 export const getNetWorthHistoryInput = z
   .object({
@@ -106,7 +106,7 @@ async function handleGetNetWorthHistory(
 ): Promise<unknown> {
   const currency = resolveDisplayCurrency(input.currency, ctx);
 
-  return runInReadOnlyTx(ctx.db, async (db) => {
+  return withReadOnlyTx(ctx.db, async (db) => {
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(sp.price_date)::text

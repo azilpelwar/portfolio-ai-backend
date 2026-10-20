@@ -13,7 +13,7 @@ import {
   roundDisplayOrNull,
   toIsoDate,
 } from './shared/footnotes.js';
-import { runInReadOnlyTx } from './shared/readOnly.js';
+import { withReadOnlyTx } from './shared/readOnly.js';
 import { resolveSymbol } from './shared/symbols.js';
 
 const SortBySchema = z.enum(['value', 'gain', 'gainPct', 'dayChange']);
@@ -59,7 +59,7 @@ async function handleGetHoldings(
 ): Promise<unknown> {
   const currency = resolveDisplayCurrency(input.currency, ctx);
 
-  return runInReadOnlyTx(ctx.db, async (db) => {
+  return withReadOnlyTx(ctx.db, async (db) => {
     let securityIdFilter: number | null = null;
     if (input.symbol !== undefined) {
       const resolved = await resolveSymbol(db, input.symbol);

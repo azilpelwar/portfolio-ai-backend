@@ -32,8 +32,11 @@ function timeoutSetting(ms: number): string {
 /**
  * Execute `fn` with a ToolDb whose queries run in `BEGIN READ ONLY` and
  * `SET LOCAL statement_timeout`. Commits on success; rolls back on error.
+ *
+ * Canonical shared helper for #33 / #34 read tools — import from
+ * `src/agent/tools/shared` (or `shared/readOnly.js`).
  */
-export async function runInReadOnlyTx<T>(
+export async function withReadOnlyTx<T>(
   db: ToolDb,
   fn: (txDb: ToolDb) => Promise<T>,
   options?: { statementTimeoutMs?: number },

@@ -9,7 +9,7 @@ import {
 } from '../../../src/agent/tools/registry';
 import {
   DEFAULT_STATEMENT_TIMEOUT_MS,
-  runInReadOnlyTx,
+  withReadOnlyTx,
 } from '../../../src/agent/tools/shared/readOnly';
 import { makeDummyTool } from '../harness';
 import {
@@ -24,7 +24,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   throw new Error('readOnly.test: CI=true but shouldRunToolsDb is false');
 }
 
-(shouldRunToolsDb ? describe : describe.skip)('runInReadOnlyTx', () => {
+(shouldRunToolsDb ? describe : describe.skip)('withReadOnlyTx', () => {
   beforeAll(async () => {
     await seedToolsDb();
   });
@@ -36,7 +36,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   it('rejects writes inside BEGIN READ ONLY [test]', async () => {
     const client = getToolsClient();
     await expect(
-      runInReadOnlyTx({ query: (t, v) => client.query(t, v) }, async (db) => {
+      withReadOnlyTx({ query: (t, v) => client.query(t, v) }, async (db) => {
         await db.query(
           `INSERT INTO fx_rates (base, quote, rate_date, rate, source)
            VALUES ('USD', 'EUR', '2099-01-01', 1, 'should_fail')`,
@@ -49,7 +49,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   it('enforces statement_timeout [test]', async () => {
     const client = getToolsClient();
     await expect(
-      runInReadOnlyTx(
+      withReadOnlyTx(
         { query: (t, v) => client.query(t, v) },
         async (db) => {
           await db.query('SELECT pg_sleep(1)');

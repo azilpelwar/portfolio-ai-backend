@@ -49,71 +49,78 @@ export const FX_GAP_LE_5_DATE = '2026-10-12';
 export const FX_GAP_GT_5_DATE = '2026-09-28';
 
 /**
- * Marker split (Tester / Lead on #33):
+ * Marker split (Tester / Lead on #33; shared API for #34):
  *
  * - **Owned** markers appear only on user-scoped rows (holdings lots, bank
  *   accounts/txns, watchlist notes, portfolios, user ids). Use these for
- *   `expectNoOtherUser` on user-data tools (`get_portfolio_summary`,
- *   `get_holdings`, `get_net_worth_history`, …).
+ *   `expectNoOtherUser(..., { scope: 'owned' })` on user-data tools
+ *   (`get_portfolio_summary`, `get_holdings`, `get_net_worth_history`, …).
  * - **Global** markers live on the shared `securities` / price tables
  *   (tickers + company names). Global-data tools (`get_price_history`,
  *   `get_fx_rates`, `resolveSymbol`) may legitimately return them — do **not**
  *   use global markers for cross-user scoping on those tools.
+ *
+ * Canonical exports: `OWNED_MARKERS.A` / `OWNED_MARKERS.B`, `GLOBAL_MARKERS.A` /
+ * `GLOBAL_MARKERS.B`.
  */
 
-/** B-owned markers (user-scoped data only). */
-export const TOOLS_USER_B_OWNED_MARKERS = [
-  'user_tools_b',
-  'Harness txn B',
-  'bt_tools_b_',
-  'ba_tools_b',
-  'Harness Bank B',
-  'B Portfolio',
-  'B watches',
-] as const;
+/** Owned (user-scoped) markers keyed by harness user. */
+export const OWNED_MARKERS = {
+  A: [
+    'user_tools_a',
+    'Harness txn A',
+    'bt_tools_a_',
+    'ba_tools_a',
+    'Harness Bank A',
+    'A Portfolio',
+    'A watches',
+  ],
+  B: [
+    'user_tools_b',
+    'Harness txn B',
+    'bt_tools_b_',
+    'ba_tools_b',
+    'Harness Bank B',
+    'B Portfolio',
+    'B watches',
+  ],
+} as const;
 
-/** B global securities markers (OK in price/FX/symbol tools). */
-export const TOOLS_USER_B_GLOBAL_MARKERS = [
-  'BONLY',
-  'Beta Only Corp',
-] as const;
+/** Global securities markers keyed by harness user (OK in price/FX/symbol tools). */
+export const GLOBAL_MARKERS = {
+  A: [
+    'TAAPL',
+    'TSHOP',
+    'TINFY',
+    'TVTI',
+    'TINEUNC',
+    'TFLAT',
+    'TNOPRICE',
+    'TORPHAN',
+    'Tools Apple Stand-in',
+    'Tools Shop Inc.',
+    'Tools Infy Stand-in',
+    'Tools Vanguard ETF',
+    'Unclassified India Co',
+    'Flat Gain Corp',
+    'No Price Yet Inc',
+    'Orphan Symbol Co',
+  ],
+  B: ['BONLY', 'Beta Only Corp'],
+} as const;
 
-/** @deprecated Prefer TOOLS_USER_B_OWNED_MARKERS; kept as owned alias. */
-export const TOOLS_USER_B_MARKERS = TOOLS_USER_B_OWNED_MARKERS;
-
-/** A-owned markers (user-scoped data only). */
-export const TOOLS_USER_A_OWNED_MARKERS = [
-  'user_tools_a',
-  'Harness txn A',
-  'bt_tools_a_',
-  'ba_tools_a',
-  'Harness Bank A',
-  'A Portfolio',
-  'A watches',
-] as const;
-
-/** A global securities markers (OK in price/FX/symbol tools). */
-export const TOOLS_USER_A_GLOBAL_MARKERS = [
-  'TAAPL',
-  'TSHOP',
-  'TINFY',
-  'TVTI',
-  'TINEUNC',
-  'TFLAT',
-  'TNOPRICE',
-  'TORPHAN',
-  'Tools Apple Stand-in',
-  'Tools Shop Inc.',
-  'Tools Infy Stand-in',
-  'Tools Vanguard ETF',
-  'Unclassified India Co',
-  'Flat Gain Corp',
-  'No Price Yet Inc',
-  'Orphan Symbol Co',
-] as const;
-
-/** @deprecated Prefer TOOLS_USER_A_OWNED_MARKERS; kept as owned alias. */
-export const TOOLS_USER_A_MARKERS = TOOLS_USER_A_OWNED_MARKERS;
+/** @deprecated Prefer OWNED_MARKERS.B */
+export const TOOLS_USER_B_OWNED_MARKERS = OWNED_MARKERS.B;
+/** @deprecated Prefer GLOBAL_MARKERS.B */
+export const TOOLS_USER_B_GLOBAL_MARKERS = GLOBAL_MARKERS.B;
+/** @deprecated Prefer OWNED_MARKERS.B */
+export const TOOLS_USER_B_MARKERS = OWNED_MARKERS.B;
+/** @deprecated Prefer OWNED_MARKERS.A */
+export const TOOLS_USER_A_OWNED_MARKERS = OWNED_MARKERS.A;
+/** @deprecated Prefer GLOBAL_MARKERS.A */
+export const TOOLS_USER_A_GLOBAL_MARKERS = GLOBAL_MARKERS.A;
+/** @deprecated Prefer OWNED_MARKERS.A */
+export const TOOLS_USER_A_MARKERS = OWNED_MARKERS.A;
 
 /** Distinctive B holding market value (USD) — a leak into A's total is obvious. */
 export const TOOLS_B_DISTINCTIVE_VALUE = 777777.77;
@@ -302,32 +309,34 @@ export function ctxFor(
 
 export type MarkerScope = 'owned' | 'all';
 
+export type ExpectNoOtherUserOptions = {
+  /** Default `'owned'` — user-scoped markers only. Use `'all'` to include globals. */
+  scope?: MarkerScope;
+};
+
 function markersFor(
   other: ToolsUserKey,
   scope: MarkerScope = 'owned',
 ): readonly string[] {
-  if (other === 'B') {
-    return scope === 'all'
-      ? [...TOOLS_USER_B_OWNED_MARKERS, ...TOOLS_USER_B_GLOBAL_MARKERS]
-      : TOOLS_USER_B_OWNED_MARKERS;
+  if (scope === 'all') {
+    return [...OWNED_MARKERS[other], ...GLOBAL_MARKERS[other]];
   }
-  return scope === 'all'
-    ? [...TOOLS_USER_A_OWNED_MARKERS, ...TOOLS_USER_A_GLOBAL_MARKERS]
-    : TOOLS_USER_A_OWNED_MARKERS;
+  return OWNED_MARKERS[other];
 }
 
 /**
  * Assert the serialized result never contains seed markers for `other`
  * (default B). Default scope is **owned** (user-scoped rows only) so
  * global-data tools can return shared tickers like BONLY / TAAPL.
- * Pass `scope: 'all'` only when asserting a payload that must not mention
+ * Pass `{ scope: 'all' }` only when asserting a payload that must not mention
  * the other user's securities either.
  */
 export function expectNoOtherUser(
   result: unknown,
   other: ToolsUserKey = 'B',
-  scope: MarkerScope = 'owned',
+  options: ExpectNoOtherUserOptions = {},
 ): void {
+  const scope = options.scope ?? 'owned';
   const blob = JSON.stringify(result);
   const markers = markersFor(other, scope);
   const hits = markers.filter((m) => blob.includes(m));

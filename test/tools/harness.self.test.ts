@@ -18,25 +18,27 @@ import {
   makeDummyTool,
   seedToolsDb,
   shouldRunToolsDb,
+  GLOBAL_MARKERS,
+  OWNED_MARKERS,
   TOOLS_AS_OF,
   TOOLS_B_DISTINCTIVE_VALUE,
   TOOLS_HARNESS_SYMBOLS,
   TOOLS_SYMBOL,
   TOOLS_USER,
-  TOOLS_USER_A_GLOBAL_MARKERS,
-  TOOLS_USER_A_OWNED_MARKERS,
-  TOOLS_USER_B_GLOBAL_MARKERS,
-  TOOLS_USER_B_OWNED_MARKERS,
 } from './harness';
 
 describe('expectNoOtherUser markers (unit)', () => {
   it('owned scope ignores global ticker leaks (BONLY / TAAPL)', () => {
     // Global securities markers are NOT in the owned set.
     expect(() =>
-      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B', 'owned'),
+      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B', {
+        scope: 'owned',
+      }),
     ).not.toThrow();
     expect(() =>
-      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A', 'owned'),
+      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A', {
+        scope: 'owned',
+      }),
     ).not.toThrow();
   });
 
@@ -45,7 +47,7 @@ describe('expectNoOtherUser markers (unit)', () => {
       expectNoOtherUser(
         { rows: [{ description: 'Harness txn B #1' }] },
         'B',
-        'owned',
+        { scope: 'owned' },
       ),
     ).toThrow();
     expect(() =>
@@ -58,17 +60,21 @@ describe('expectNoOtherUser markers (unit)', () => {
       expectNoOtherUser(
         { rows: [{ description: 'Harness txn A #3' }] },
         'A',
-        'owned',
+        { scope: 'owned' },
       ),
     ).toThrow();
   });
 
   it('scope=all also catches global ticker markers', () => {
     expect(() =>
-      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B', 'all'),
+      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B', {
+        scope: 'all',
+      }),
     ).toThrow();
     expect(() =>
-      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A', 'all'),
+      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A', {
+        scope: 'all',
+      }),
     ).toThrow();
   });
 
@@ -311,19 +317,19 @@ describe('expectNoOtherUser markers (unit)', () => {
       };
 
       const aBlob = await blobFor(TOOLS_USER.A);
-      for (const marker of TOOLS_USER_A_OWNED_MARKERS) {
+      for (const marker of OWNED_MARKERS.A) {
         expect(aBlob).toContain(marker);
       }
-      for (const marker of TOOLS_USER_A_GLOBAL_MARKERS) {
+      for (const marker of GLOBAL_MARKERS.A) {
         // Global tickers/names appear on A's holdings or as TORPHAN symbol.
         expect(aBlob).toContain(marker);
       }
 
       const bBlob = await blobFor(TOOLS_USER.B);
-      for (const marker of TOOLS_USER_B_OWNED_MARKERS) {
+      for (const marker of OWNED_MARKERS.B) {
         expect(bBlob).toContain(marker);
       }
-      for (const marker of TOOLS_USER_B_GLOBAL_MARKERS) {
+      for (const marker of GLOBAL_MARKERS.B) {
         expect(bBlob).toContain(marker);
       }
       expect(bBlob).toContain(String(TOOLS_B_DISTINCTIVE_VALUE));

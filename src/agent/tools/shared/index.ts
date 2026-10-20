@@ -22,7 +22,7 @@ export {
 } from './symbols.js';
 export {
   DEFAULT_STATEMENT_TIMEOUT_MS,
-  runInReadOnlyTx,
+  withReadOnlyTx,
 } from './readOnly.js';
 export {
   HISTORY_RANGE_VALUES,
