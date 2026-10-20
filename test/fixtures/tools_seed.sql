@@ -242,6 +242,12 @@ FROM portfolios p
 JOIN securities s ON s.market = 'US' AND s.symbol = 'BONLY'
 WHERE p.user_id = 'user_tools_b';
 
+-- Link B's BONLY lot to a broker account so other-user accountId scoping is real.
+UPDATE holdings
+   SET broker_account_id = 'brk_tools_b'
+ WHERE user_id = 'user_tools_b'
+   AND symbol = 'BONLY';
+
 -- Cap user: 51 cheap lots (distinct broker_source) so default limit truncates.
 INSERT INTO holdings (
   user_id, portfolio_id, symbol, company_name, shares, average_price, current_price,

@@ -223,8 +223,15 @@ const SORT_ORDER = {
     expect(result.message ?? '').toMatch(/no holdings/i);
   });
 
+  it("as B, B's broker accountId returns BONLY [test]", async () => {
+    const result = await holdings({ accountId: 'brk_tools_b' }, 'B');
+    expect(result.rows.map((r) => r.symbol)).toEqual([TOOLS_SYMBOL.BONLY]);
+    const b = result.rows[0]!;
+    expect(b.valueConverted).toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE, 2);
+  });
+
   it("as A, B's accountId returns empty with no B markers [test]", async () => {
-    const result = await holdings({ accountId: 'ba_tools_b' });
+    const result = await holdings({ accountId: 'brk_tools_b' });
     expect(result.rows).toEqual([]);
     expect(result.message ?? '').toMatch(/no holdings/i);
     expectNoOtherUser(result, 'B', { scope: 'all' });
