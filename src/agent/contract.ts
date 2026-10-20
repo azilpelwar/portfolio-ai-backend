@@ -142,7 +142,7 @@ export const ApiErrorSchema = z.object({
 });
 export type ApiError = z.infer<typeof ApiErrorSchema>;
 
-/** Chart kinds (page 3). `net_worth_vs_benchmark` is M10 — builder rejects it in M2. */
+/** Chart kinds (page 3). */
 export const ChartKindSchema = z.enum([
   'net_worth',
   'holding_price',

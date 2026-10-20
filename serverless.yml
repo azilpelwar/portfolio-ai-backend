@@ -77,26 +77,6 @@ functions:
       CLERK_JWT_PUBLIC_KEY: ${env:CLERK_JWT_PUBLIC_KEY}
       CLERK_FRONTEND_API: ${env:CLERK_FRONTEND_API}
 
-  portfolioAnalyzer:
-    handler: src/functions/portfolio-analyzer/index.handler
-    events:
-      - http:
-          path: /analyze
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-    environment:
-      FUNCTION_NAME: portfolio-analyzer
-
   dataFetcher:
     handler: src/functions/data-fetcher/index.handler
     events:

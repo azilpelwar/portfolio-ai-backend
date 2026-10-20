@@ -238,6 +238,16 @@ async function pushFxUnavailableFootnote(
  * Label for a holdings_bar / dual-listed slice. When the same bare symbol
  * appears more than once in the ranked set, use the retryAs exchange suffix.
  */
+const FOOTNOTE_BENCHMARK_DEPOSITS =
+  'Net worth change includes deposits and withdrawals; not a like-for-like return.';
+const FOOTNOTE_BENCHMARK_MISSING = 'Benchmark prices are unavailable for this range.';
+
+const BENCHMARK_BY_CURRENCY = {
+  USD: { market: 'US', symbol: 'SPY' },
+  CAD: { market: 'CA', symbol: 'XIU' },
+  INR: { market: 'IN', symbol: 'NIFTYBEES' },
+} as const;
+
 function barLabelFor(
   row: {
     symbol: string;
@@ -369,6 +379,99 @@ async function buildNetWorthChart(
       defaultCurrency,
       series,
       valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+async function benchmarkCloses(
+  db: ToolDb,
+  market: string,
+  symbol: string,
+  startDate: string,
+): Promise<Array<{ date: string; close: number }>> {
+  const result = await db.query(
+    `SELECT sp.price_date::text AS date, sp.close::float AS close
+       FROM security_prices sp
+       JOIN securities s ON s.id = sp.security_id
+      WHERE s.market = $1
+        AND s.symbol = $2
+        AND sp.price_date >= $3::date
+      ORDER BY sp.price_date`,
+    [market, symbol, startDate],
+  );
+  return result.rows.flatMap((row) => {
+    const rec = row as { date: string; close: number };
+    if (!rec.date || !Number.isFinite(rec.close) || rec.close <= 0) return [];
+    return [{ date: rec.date, close: rec.close }];
+  });
+}
+
+function percentFromStart(value: number, start: number): number | null {
+  if (!Number.isFinite(value) || !Number.isFinite(start) || start === 0) return null;
+  return Math.round(((value / start) - 1) * 10000) / 100;
+}
+
+async function buildNetWorthVsBenchmarkChart(
+  db: ToolDb,
+  ctx: ChartBuildContext,
+  range: ChartRange,
+): Promise<ChartBuildResult> {
+  const asOf = await latestAsOf(db);
+  const startDate = startDateForRange(range as HistoryRange, asOf);
+  const footnotes = [FOOTNOTE_BENCHMARK_DEPOSITS];
+  const series = emptySeries(DISPLAY_CURRENCIES);
+  let missingBenchmark = false;
+
+  for (const currency of DISPLAY_CURRENCIES) {
+    const result = await db.query(buildNetWorthHistorySql(), [
+      ctx.userId,
+      startDate,
+      currency,
+    ]);
+    const points: Array<{ x: string; value: number }> = [];
+    for (const row of result.rows as Array<{
+      date: string | Date;
+      value: string | null;
+      missing_fx: string | number;
+    }>) {
+      const date = toIsoDate(row.date);
+      if (!date || Number(row.missing_fx) > 0 || row.value == null) continue;
+      points.push({ x: date, value: Number(row.value) });
+    }
+    const first = points[0]?.value;
+    if (first == null) continue;
+    const benchmark = BENCHMARK_BY_CURRENCY[currency];
+    const closes = await benchmarkCloses(db, benchmark.market, benchmark.symbol, points[0]!.x);
+    const startClose = closes[0]?.close;
+    if (startClose == null) missingBenchmark = true;
+    for (const point of points) {
+      const y = percentFromStart(point.value, first);
+      if (y == null) continue;
+      const close = [...closes].reverse().find((bar) => bar.date <= point.x)?.close;
+      const b = startClose != null && close != null ? percentFromStart(close, startClose) : null;
+      series[currency]!.push(b == null ? { x: point.x, y } : { x: point.x, y, b });
+    }
+  }
+
+  if (missingBenchmark) footnotes.push(FOOTNOTE_BENCHMARK_MISSING);
+  if (DISPLAY_CURRENCIES.every((currency) => series[currency]!.length === 0)) {
+    footnotes.push('No net worth history found for this account.');
+  }
+
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'net_worth_vs_benchmark',
+      type: 'line',
+      title: 'Net worth vs benchmark',
+      range,
+      rangeOptions: RANGE_OPTIONS,
+      params: {},
+      defaultCurrency: resolveDisplayCurrency(undefined, ctx),
+      series,
+      valueFormat: 'percent',
       asOf,
       footnotes,
     }),
@@ -1069,22 +1172,13 @@ export async function buildChart(
 ): Promise<ChartBuildResult> {
   return withReadOnlyTx(ctx.db, async (db) => {
     const kind = input.kind;
-    if (kind === 'net_worth_vs_benchmark') {
-      return {
-        ok: false,
-        status: 400,
-        error: {
-          code: 'INVALID_INPUT',
-          message: 'net_worth_vs_benchmark is not available until M10',
-        },
-      };
-    }
-
     const { range } = resolveRange(kind, input.range);
 
     switch (kind) {
       case 'net_worth':
         return buildNetWorthChart(db, ctx, range!);
+      case 'net_worth_vs_benchmark':
+        return buildNetWorthVsBenchmarkChart(db, ctx, range!);
       case 'holding_price':
         return buildHoldingPriceChart(db, input, range!);
       case 'holding_value':
