@@ -1,0 +1,38 @@
+# Database migrations
+
+Apply order is **this table only** — never filename sort. A lexical sort would put
+`market_data_migration.sql` after `002_*`, which is wrong.
+
+`market_data_migration.sql` counts as **001** and must **not** be renamed (already
+applied on the live database).
+
+## Upcoming (not in this list yet)
+
+- **M1:** `002_chat_agent.sql` (Migration A), then `003_sector_classification.sql` (Migration B)
+- **Phase 1.5:** starts at `004_`
+
+Ankur fills the **Date applied to dev** column when a migration is applied to the
+dev database. CI uses this table as the sole ordered source of files to apply
+(after executing `src/database/schema.sql` as the base schema in the disposable
+Postgres container only — never against a real database).
+
+## Apply order
+
+<!-- migration-apply-order:start -->
+| # | File | Counts as | Date applied to dev |
+|---|------|-----------|---------------------|
+| 1 | `market_data_migration.sql` | 001 | |
+<!-- migration-apply-order:end -->
+
+## How CI applies
+
+```bash
+yarn db:ci-setup
+```
+
+That script refuses unless **all** of: `CI=true`, `DB_HOST` in
+`localhost` / `127.0.0.1` / `::1`, and `DB_SSL` is not `true`. Then it:
+
+1. Executes `src/database/schema.sql` as the base schema (disposable container only).
+2. Parses the table between the `migration-apply-order` markers above.
+3. Applies each listed `.sql` file in row order via `pg`.
