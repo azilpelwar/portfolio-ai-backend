@@ -7,8 +7,12 @@
  */
 import type { ToolDb } from '../registry.js';
 
-/** Default per-statement budget for read tools (ms). */
-export const DEFAULT_STATEMENT_TIMEOUT_MS = 8_000;
+/**
+ * Default per-statement budget for read tools (ms).
+ * Must stay strictly below `TOOL_HANDLER_TIMEOUT_MS` (registry) so Postgres
+ * cancels the statement before `runTool` abandons the handler / pool client.
+ */
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 5_000;
 
 type PoolClient = {
   query: ToolDb['query'];
