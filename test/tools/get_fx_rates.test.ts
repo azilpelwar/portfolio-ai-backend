@@ -32,7 +32,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     clearTools();
   });
 
-  it('returns fixture rates with asOf and row cap [test]', async () => {
+  it('returns fixture rates with asOf and truncated row cap [test]', async () => {
     const result = (await runTool(
       'get_fx_rates',
       { base: 'USD', quote: 'CAD' },
@@ -40,11 +40,13 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     )) as {
       rows: Array<{ base: string; quote: string; date: string; rate: number }>;
       asOf: string;
+      truncated?: boolean;
     };
 
     expectAsOf(result);
     expectRowCap(result);
-    expect(result.rows.length).toBeGreaterThan(0);
+    expect(result.truncated).toBe(true);
+    expect(result.rows).toHaveLength(50);
     expect(result.rows.every((r) => r.base === 'USD' && r.quote === 'CAD')).toBe(
       true,
     );

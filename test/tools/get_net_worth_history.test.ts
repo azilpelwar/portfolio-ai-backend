@@ -16,7 +16,6 @@ import {
   seedToolsDb,
   shouldRunToolsDb,
   TOOLS_AS_OF,
-  TOOLS_B_DISTINCTIVE_VALUE,
   TOOLS_USER,
 } from './harness';
 
@@ -100,6 +99,20 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     clearTools();
   });
 
+  /** NW excludes null-security TORPHAN; otherwise same fixture FX as summary. */
+  function expectedLastCad(): number {
+    const usdCad = 1.36;
+    const usdInr = 83.5;
+    return (
+      1900 * usdCad +
+      2200 +
+      75000 * (usdCad / usdInr) +
+      1250 * usdCad +
+      10000 * (usdCad / usdInr) +
+      500 * usdCad
+    );
+  }
+
   it('returns series with asOf, currency, share-count footnote; A points present [test]', async () => {
     const result = (await runTool(
       'get_net_worth_history',
@@ -109,21 +122,40 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       rows: Array<{ date: string; value: number; estimated: boolean }>;
       asOf: string;
       currency: string;
+      sampled?: boolean;
       footnotes?: string[];
     };
 
     expectAsOf(result);
     expect(result.currency).toBe('CAD');
-    expectNoOtherUser(result, 'B');
+    expectNoOtherUser(result, 'B', { scope: 'all' });
     expect(result.rows.length).toBeGreaterThan(0);
     expect(result.rows.length).toBeLessThanOrEqual(SERIES_POINT_CAP);
+    expect(result.sampled).toBe(true);
+    expect(result.rows[0]!.date < result.rows[result.rows.length - 1]!.date).toBe(
+      true,
+    );
     expect(result.footnotes).toEqual(
       expect.arrayContaining([FOOTNOTE_NET_WORTH_SHARE_COUNTS]),
     );
-    // Positive assert: last point is a real CAD total, not B's distinctive USD lot.
     const last = result.rows[result.rows.length - 1]!;
-    expect(last.value).toBeGreaterThan(1000);
-    expect(last.value).not.toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE, 0);
+    expect(last.date).toBe(TOOLS_AS_OF);
+    expect(last.value).toBeCloseTo(expectedLastCad(), 2);
+  });
+
+  it('drops FX-unavailable days and footnotes them [test]', async () => {
+    const result = (await runTool(
+      'get_net_worth_history',
+      { range: '3M', currency: 'CAD' },
+      ctxFor('A', 'CAD'),
+    )) as {
+      rows: Array<{ date: string }>;
+      footnotes?: string[];
+    };
+    expect(result.rows.map((r) => r.date)).not.toContain('2026-09-28');
+    expect(result.footnotes).toEqual(
+      expect.arrayContaining(['Dropped 2026-09-28: FX rate unavailable.']),
+    );
   });
 
   it('matches analytics.getNetWorthHistory converted per day on the seed [test]', async () => {
@@ -193,7 +225,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       { range: '1M' },
       ctxFor('A'),
     );
-    expectNoOtherUser(asA, 'B');
+    expectNoOtherUser(asA, 'B', { scope: 'all' });
     expect((asA as { rows: unknown[] }).rows.length).toBeGreaterThan(0);
 
     const asB = await runTool(
@@ -201,7 +233,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       { range: '1M', currency: 'USD' },
       ctxFor('B', 'USD'),
     );
-    expectNoOtherUser(asB, 'A');
+    expectNoOtherUser(asB, 'A', { scope: 'all' });
     expect((asB as { rows: unknown[] }).rows.length).toBeGreaterThan(0);
   });
 

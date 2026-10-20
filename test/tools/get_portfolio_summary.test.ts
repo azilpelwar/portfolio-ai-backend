@@ -18,19 +18,36 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   throw new Error('get_portfolio_summary.test: CI=true but shouldRunToolsDb is false');
 }
 
-/** Expected CAD total from fixture holdings × fixture FX (USD→CAD=1.36, USD→INR=83.5). */
-function expectedCadTotal(): number {
+/** Expected totals from fixture holdings × fixture FX on as-of. */
+function expectedTotal(currency: 'CAD' | 'USD' | 'INR'): number {
   const usdCad = 1.36;
   const usdInr = 83.5;
-  return (
-    1900 * usdCad + // TAAPL
-    2200 + // TSHOP CA
-    75000 * (usdCad / usdInr) + // TINFY
-    1250 * usdCad + // TVTI
-    10000 * (usdCad / usdInr) + // TINEUNC
-    500 * usdCad + // TFLAT
-    36 * usdCad // TORPHAN
-  );
+  const cadUsd = 0.73529412;
+  const cadInr = 61.39705882;
+  const native = {
+    TAAPL: { v: 1900, c: 'USD' as const },
+    TSHOP: { v: 2200, c: 'CAD' as const },
+    TINFY: { v: 75000, c: 'INR' as const },
+    TVTI: { v: 1250, c: 'USD' as const },
+    TINEUNC: { v: 10000, c: 'INR' as const },
+    TFLAT: { v: 500, c: 'USD' as const },
+    TORPHAN: { v: 36, c: 'USD' as const },
+  };
+  const convert = (v: number, from: 'USD' | 'CAD' | 'INR'): number => {
+    if (from === currency) return v;
+    if (currency === 'CAD') {
+      if (from === 'USD') return v * usdCad;
+      return v * (usdCad / usdInr);
+    }
+    if (currency === 'USD') {
+      if (from === 'CAD') return v * cadUsd;
+      return v / usdInr;
+    }
+    // INR
+    if (from === 'USD') return v * usdInr;
+    return v * cadInr;
+  };
+  return Object.values(native).reduce((sum, row) => sum + convert(row.v, row.c), 0);
 }
 
 (shouldRunToolsDb ? describe : describe.skip)('get_portfolio_summary', () => {
@@ -65,9 +82,9 @@ function expectedCadTotal(): number {
     expectAsOf(result);
     expect(result.asOf).toBe(TOOLS_AS_OF);
     expect(result.currency).toBe('CAD');
-    expectNoOtherUser(result, 'B');
+    expectNoOtherUser(result, 'B', { scope: 'all' });
 
-    const expected = expectedCadTotal();
+    const expected = expectedTotal('CAD');
     expect(result.total).toBeCloseTo(expected, 2);
     expect(Math.abs(result.total - expected)).toBeLessThanOrEqual(0.01);
     // Distinctive B value must not leak into A's total.
@@ -99,9 +116,9 @@ function expectedCadTotal(): number {
     );
   });
 
-  it('scopes users: B owned markers absent from A; reverse check', async () => {
+  it('scopes users: B markers absent from A; reverse check', async () => {
     const asA = await runTool('get_portfolio_summary', {}, ctxFor('A'));
-    expectNoOtherUser(asA, 'B');
+    expectNoOtherUser(asA, 'B', { scope: 'all' });
     expect((asA as { total: number }).total).toBeGreaterThan(0);
 
     const asB = (await runTool(
@@ -109,8 +126,26 @@ function expectedCadTotal(): number {
       { currency: 'USD' },
       ctxFor('B', 'USD'),
     )) as { total: number };
-    expectNoOtherUser(asB, 'A');
+    expectNoOtherUser(asB, 'A', { scope: 'all' });
     expect(asB.total).toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE, 2);
+  });
+
+  it('returns exact USD and INR totals from fixture rates [test]', async () => {
+    const usd = (await runTool(
+      'get_portfolio_summary',
+      { currency: 'USD' },
+      ctxFor('A', 'USD'),
+    )) as { total: number; currency: string };
+    expect(usd.currency).toBe('USD');
+    expect(usd.total).toBeCloseTo(expectedTotal('USD'), 2);
+
+    const inr = (await runTool(
+      'get_portfolio_summary',
+      { currency: 'INR' },
+      ctxFor('A', 'INR'),
+    )) as { total: number; currency: string };
+    expect(inr.currency).toBe('INR');
+    expect(inr.total).toBeCloseTo(expectedTotal('INR'), 2);
   });
 
   it('returns empty result + message for a user with no holdings [test]', async () => {

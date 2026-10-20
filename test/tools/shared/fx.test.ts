@@ -50,11 +50,9 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     expect(await rate('CAD', 'USD', TOOLS_AS_OF)).toBeCloseTo(0.73529412, 8);
   });
 
-  it('uses inverse when only the reverse pair exists', async () => {
-    // No CAD→INR on 2026-10-14; inverse of INR→CAD also absent that day.
-    // Cross via USD: USD→INR / USD→CAD on 2026-10-14 = 83.4 / 1.358
+  it('uses USD cross when neither direct nor inverse pair exists', async () => {
+    // No CAD→INR / INR→CAD on 2026-10-14 → cross via USD.
     const client = getToolsClient();
-    // Ensure no direct CAD→INR / INR→CAD on 2026-10-14
     const direct = await client.query(
       `SELECT 1 FROM fx_rates
         WHERE rate_date = '2026-10-14'
@@ -64,6 +62,35 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
 
     const cross = 83.4 / 1.358;
     expect(await rate('CAD', 'INR', '2026-10-14')).toBeCloseTo(cross, 6);
+  });
+
+  it('uses inverse (1/rate) when only the reverse pair exists [test]', async () => {
+    const client = getToolsClient();
+    const date = '2026-06-15';
+    // Clear any filler USD↔CAD in the 5-day window, leave only CAD→USD.
+    await client.query(
+      `DELETE FROM fx_rates
+        WHERE source = 'tools_seed'
+          AND rate_date BETWEEN DATE '2026-06-10' AND DATE '2026-06-15'
+          AND (
+            (base = 'USD' AND quote = 'CAD')
+            OR (base = 'CAD' AND quote = 'USD')
+          )`,
+    );
+    await client.query(
+      `INSERT INTO fx_rates (base, quote, rate_date, rate, source)
+       VALUES ('CAD', 'USD', $1::date, 0.80, 'tools_seed')`,
+      [date],
+    );
+
+    expect(await rate('USD', 'CAD', date)).toBeCloseTo(1 / 0.8, 8);
+
+    await client.query(
+      `DELETE FROM fx_rates
+        WHERE source = 'tools_seed'
+          AND base = 'CAD' AND quote = 'USD' AND rate_date = $1::date`,
+      [date],
+    );
   });
 
   it('looks back ≤5 days when the on-date rate is missing [test]', async () => {
