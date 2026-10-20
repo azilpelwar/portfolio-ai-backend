@@ -31,6 +31,15 @@ function jsonResponse(
   };
 }
 
+/** OPTIONS preflight: 204 with an empty body (not JSON `""`). */
+function optionsResponse(): APIGatewayProxyResult {
+  return {
+    statusCode: 204,
+    headers: CORS_HEADERS,
+    body: '',
+  };
+}
+
 function requestIdFrom(event: APIGatewayProxyEvent): string {
   return event.requestContext?.requestId ?? 'unknown';
 }
@@ -86,7 +95,7 @@ export async function handleGetChart(
   const requestId = requestIdFrom(event);
 
   if (event.httpMethod === 'OPTIONS') {
-    return jsonResponse(204, '');
+    return optionsResponse();
   }
 
   const userId = getAuthorizerUserId(event);
@@ -121,7 +130,12 @@ export async function handleGetChart(
     }
 
     return jsonResponse(200, { chart: result.chart });
-  } catch {
+  } catch (err) {
+    // N27: CloudWatch-friendly log — no userId or SQL.
+    const errName = err instanceof Error ? err.name : 'Error';
+    console.error(
+      JSON.stringify({ requestId, code: 'INTERNAL', err: { name: errName } }),
+    );
     return jsonResponse(
       500,
       errorBody(requestId, 'INTERNAL', 'Data is temporarily unavailable.'),

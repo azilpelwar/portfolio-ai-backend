@@ -29,7 +29,11 @@ import {
   type HistoryRange,
 } from '../tools/shared/range.js';
 import { withReadOnlyTx } from '../tools/shared/readOnly.js';
-import { resolveSymbol } from '../tools/shared/symbols.js';
+import {
+  resolveSymbol,
+  retryAsForSecurity,
+  type ResolvedSecurity,
+} from '../tools/shared/symbols.js';
 import { buildNetWorthHistorySql } from '../tools/get_net_worth_history.js';
 import { todayUtc } from '../tools/shared/dates.js';
 import { collapseFxDropFootnotes } from './footnotes.js';
@@ -150,6 +154,60 @@ async function latestAsOf(db: ToolDb): Promise<string> {
     [today],
   );
   return String((result.rows[0] as { d: string } | undefined)?.d ?? today);
+}
+
+/** Footnote for holdings with shares but no current_price (B4). */
+async function missingPriceFootnote(
+  db: ToolDb,
+  userId: string,
+): Promise<string | null> {
+  const result = await db.query(
+    `SELECT symbol
+       FROM holdings
+      WHERE user_id = $1
+        AND shares > 0
+        AND current_price IS NULL
+      ORDER BY symbol ASC`,
+    [userId],
+  );
+  const symbols = (result.rows as Array<{ symbol: string }>).map((r) => r.symbol);
+  if (symbols.length === 0) {
+    return null;
+  }
+  const noun = symbols.length === 1 ? 'holding' : 'holdings';
+  return `Excluded ${symbols.length} ${noun} with no price yet: ${symbols.join(', ')}`;
+}
+
+/**
+ * Label for a holdings_bar / dual-listed slice. When the same bare symbol
+ * appears more than once in the ranked set, use the retryAs exchange suffix.
+ */
+function barLabelFor(
+  row: {
+    symbol: string;
+    securityId: number | null;
+    market: string | null;
+    exchange: string | null;
+    currency: string | null;
+  },
+  symbolCounts: Map<string, number>,
+): string {
+  if (
+    row.securityId != null &&
+    row.market != null &&
+    (symbolCounts.get(row.symbol) ?? 0) > 1
+  ) {
+    const security: ResolvedSecurity = {
+      securityId: row.securityId,
+      symbol: row.symbol,
+      market: row.market,
+      exchange: row.exchange,
+      name: null,
+      currency: row.currency ?? 'USD',
+    };
+    return retryAsForSecurity(security);
+  }
+  return row.symbol;
 }
 
 function resolveRange(
@@ -548,6 +606,10 @@ async function buildAllocationChart(
   if (DISPLAY_CURRENCIES.every((c) => series[c]!.length === 0)) {
     footnotes.push('No holdings found for this account.');
   }
+  const missingPrice = await missingPriceFootnote(db, ctx.userId);
+  if (missingPrice) {
+    footnotes.push(missingPrice);
+  }
 
   const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
 
@@ -576,16 +638,27 @@ async function buildAllocationChart(
   };
 }
 
+type RankedHoldingBar = {
+  groupKey: string;
+  securityId: number | null;
+  symbol: string;
+  market: string | null;
+  exchange: string | null;
+  currency: string | null;
+  label: string;
+};
+
 async function buildHoldingsBarChart(
   db: ToolDb,
   ctx: ChartBuildContext,
 ): Promise<ChartBuildResult> {
   const asOf = await latestAsOf(db);
+  // GET /chart has no displayCurrency — ranks in CAD (Lead). Tool uses ctx.
   const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
   const footnotes: string[] = [];
   const series = emptySeries(DISPLAY_CURRENCIES);
 
-  // Rank by display currency value, take top N symbols, then fill all currencies.
+  // Rank by display-currency value, group by security_id (symbol fallback).
   const rankValue = convertAmountSql(
     'h.shares * h.current_price',
     'h.currency',
@@ -593,13 +666,19 @@ async function buildHoldingsBarChart(
     'COALESCE(sp.price_date, $3::date)',
   );
   const ranked = await db.query(
-    `SELECT symbol, value_converted
+    `SELECT group_key, security_id, symbol, market, exchange, currency, value_converted
        FROM (
          SELECT
+           COALESCE(h.security_id::text, 'sym:' || h.symbol) AS group_key,
+           h.security_id,
            h.symbol,
+           s.market,
+           s.exchange,
+           COALESCE(s.currency, h.currency) AS currency,
            SUM(CASE WHEN h.current_price IS NULL THEN NULL
                     ELSE ${rankValue} END) AS value_converted
          FROM holdings h
+         LEFT JOIN securities s ON s.id = h.security_id
          LEFT JOIN LATERAL (
            SELECT p.price_date
              FROM security_prices p
@@ -610,21 +689,58 @@ async function buildHoldingsBarChart(
          ) sp ON true
         WHERE h.user_id = $1
           AND h.shares > 0
-        GROUP BY h.symbol
+        GROUP BY COALESCE(h.security_id::text, 'sym:' || h.symbol),
+                 h.security_id, h.symbol, s.market, s.exchange,
+                 COALESCE(s.currency, h.currency)
        ) t
       WHERE value_converted IS NOT NULL
-      ORDER BY value_converted DESC, symbol ASC
+      ORDER BY value_converted DESC, symbol ASC, group_key ASC
       LIMIT ${HOLDINGS_BAR_TOP_N}`,
     [ctx.userId, defaultCurrency, asOf],
   );
 
-  const symbols = (
-    ranked.rows as Array<{ symbol: string; value_converted: string }>
-  ).map((r) => r.symbol);
+  const rawRows = ranked.rows as Array<{
+    group_key: string;
+    security_id: string | number | null;
+    symbol: string;
+    market: string | null;
+    exchange: string | null;
+    currency: string | null;
+  }>;
 
-  if (symbols.length === 0) {
+  const symbolCounts = new Map<string, number>();
+  for (const row of rawRows) {
+    symbolCounts.set(row.symbol, (symbolCounts.get(row.symbol) ?? 0) + 1);
+  }
+
+  const bars: RankedHoldingBar[] = rawRows.map((row) => {
+    const securityId =
+      row.security_id == null || row.security_id === ''
+        ? null
+        : Number(row.security_id);
+    const meta = {
+      symbol: row.symbol,
+      securityId,
+      market: row.market,
+      exchange: row.exchange,
+      currency: row.currency,
+    };
+    return {
+      groupKey: row.group_key,
+      ...meta,
+      label: barLabelFor(meta, symbolCounts),
+    };
+  });
+
+  const missingPrice = await missingPriceFootnote(db, ctx.userId);
+  if (missingPrice) {
+    footnotes.push(missingPrice);
+  }
+
+  if (bars.length === 0) {
     footnotes.push('No holdings found for this account.');
   } else {
+    const groupKeys = bars.map((b) => b.groupKey);
     for (const currency of DISPLAY_CURRENCIES) {
       const valueConverted = convertAmountSql(
         'h.shares * h.current_price',
@@ -633,7 +749,7 @@ async function buildHoldingsBarChart(
         'COALESCE(sp.price_date, $3::date)',
       );
       const result = await db.query(
-        `SELECT h.symbol,
+        `SELECT COALESCE(h.security_id::text, 'sym:' || h.symbol) AS group_key,
                 SUM(CASE WHEN h.current_price IS NULL THEN NULL
                          ELSE ${valueConverted} END)::text AS value
            FROM holdings h
@@ -647,18 +763,18 @@ async function buildHoldingsBarChart(
            ) sp ON true
           WHERE h.user_id = $1
             AND h.shares > 0
-            AND h.symbol = ANY($4::text[])
-          GROUP BY h.symbol`,
-        [ctx.userId, currency, asOf, symbols],
+            AND COALESCE(h.security_id::text, 'sym:' || h.symbol) = ANY($4::text[])
+          GROUP BY COALESCE(h.security_id::text, 'sym:' || h.symbol)`,
+        [ctx.userId, currency, asOf, groupKeys],
       );
-      const bySymbol = new Map(
-        (result.rows as Array<{ symbol: string; value: string | null }>).map(
-          (r) => [r.symbol, r.value == null ? null : Number(r.value)],
+      const byKey = new Map(
+        (result.rows as Array<{ group_key: string; value: string | null }>).map(
+          (r) => [r.group_key, r.value == null ? null : Number(r.value)],
         ),
       );
-      series[currency] = symbols.map((symbol) => ({
-        x: symbol,
-        y: roundDisplay(bySymbol.get(symbol) ?? 0),
+      series[currency] = bars.map((bar) => ({
+        x: bar.label,
+        y: roundDisplay(byKey.get(bar.groupKey) ?? 0),
       }));
     }
   }
