@@ -8,6 +8,7 @@ import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
+import { todayUtc } from './shared/dates.js';
 import {
   FOOTNOTE_COST_BASIS_UNAVAILABLE,
   roundDisplayOrNull,
@@ -69,16 +70,17 @@ async function handleGetHoldings(
       securityIdFilter = resolved.security.securityId;
     }
 
+    const today = todayUtc();
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(price_date)::text FROM security_prices),
          (SELECT MAX(rate_date)::text FROM fx_rates),
-         to_char(CURRENT_DATE, 'YYYY-MM-DD')
+         $1::text
        ) AS d`,
+      [today],
     );
     const fxAnchor = String(
-      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ??
-        new Date().toISOString().slice(0, 10),
+      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ?? today,
     );
 
     const valueConverted = convertAmountSql(

@@ -8,6 +8,7 @@ import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
+import { todayUtc } from './shared/dates.js';
 import { downsampleSeries } from './shared/downsample.js';
 import {
   FOOTNOTE_NET_WORTH_SHARE_COUNTS,
@@ -107,6 +108,7 @@ async function handleGetNetWorthHistory(
   const currency = resolveDisplayCurrency(input.currency, ctx);
 
   return withReadOnlyTx(ctx.db, async (db) => {
+    const today = todayUtc();
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(sp.price_date)::text
@@ -115,13 +117,12 @@ async function handleGetNetWorthHistory(
            WHERE h.user_id = $1 AND h.shares > 0),
          (SELECT MAX(snapshot_date)::text
             FROM portfolio_snapshots WHERE user_id = $1),
-         to_char(CURRENT_DATE, 'YYYY-MM-DD')
+         $2::text
        ) AS d`,
-      [ctx.userId],
+      [ctx.userId, today],
     );
     const asOf = String(
-      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ??
-        new Date().toISOString().slice(0, 10),
+      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ?? today,
     );
 
     const range = input.range as HistoryRange;

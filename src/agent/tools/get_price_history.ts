@@ -7,6 +7,7 @@ import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
 import { downsampleSeries } from './shared/downsample.js';
+import { todayUtc } from './shared/dates.js';
 import { roundDisplay, toIsoDate } from './shared/footnotes.js';
 import {
   HISTORY_RANGE_VALUES,
@@ -42,16 +43,16 @@ async function handleGetPriceHistory(
       return { error: resolved.error };
     }
 
+    const today = todayUtc();
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(price_date)::text FROM security_prices WHERE security_id = $1),
-         to_char(CURRENT_DATE, 'YYYY-MM-DD')
+         $2::text
        ) AS d`,
-      [resolved.security.securityId],
+      [resolved.security.securityId, today],
     );
     const asOf = String(
-      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ??
-        new Date().toISOString().slice(0, 10),
+      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ?? today,
     );
 
     const range = input.range as HistoryRange;

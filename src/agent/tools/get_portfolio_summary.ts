@@ -9,6 +9,7 @@ import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { convertAmountSql } from './shared/fx.js';
+import { todayUtc } from './shared/dates.js';
 import { roundDisplay, toIsoDate } from './shared/footnotes.js';
 import { withReadOnlyTx } from './shared/readOnly.js';
 
@@ -56,17 +57,18 @@ async function handleGetPortfolioSummary(
     );
 
     // Anchor FX for unpriced-by-table rows (null security_id) to latest
-    // fixture/market as-of rather than wall-clock CURRENT_DATE.
+    // fixture/market as-of; fall back to shared UTC today.
+    const today = todayUtc();
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(price_date)::text FROM security_prices),
          (SELECT MAX(rate_date)::text FROM fx_rates),
-         to_char(CURRENT_DATE, 'YYYY-MM-DD')
+         $1::text
        ) AS d`,
+      [today],
     );
     const fxAnchor = String(
-      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ??
-        new Date().toISOString().slice(0, 10),
+      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ?? today,
     );
 
     const result = await db.query(

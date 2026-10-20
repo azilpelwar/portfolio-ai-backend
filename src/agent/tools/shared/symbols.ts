@@ -230,14 +230,17 @@ export async function resolveSymbol(
     };
   }
 
+  // Exact prefix match (Tester N5): avoid ILIKE wildcards so "%" / "_" in
+  // input cannot match arbitrary names.
   const byName = await db.query(
     `SELECT id, symbol, market, exchange, name, currency
        FROM securities
       WHERE is_active
-        AND name ILIKE $1
+        AND name IS NOT NULL
+        AND left(lower(name), char_length($1::text)) = lower($1)
       ORDER BY market, symbol
       LIMIT 10`,
-    [`${exact}%`],
+    [exact],
   );
 
   const nameMatches = (byName.rows as Record<string, unknown>[]).map(

@@ -28,6 +28,7 @@ export {
   type ToolName,
 } from './labels.js';
 export {
+  addUtcDays,
   convertAmountSql,
   DEFAULT_DISPLAY_CURRENCY,
   DEFAULT_STATEMENT_TIMEOUT_MS,
@@ -47,6 +48,7 @@ export {
   withReadOnlyTx,
   SERIES_POINT_CAP,
   startDateForRange,
+  todayUtc,
   toIsoDate,
   type DownsampleResult,
   type HistoryRange,
@@ -55,13 +57,42 @@ export {
   type SymbolResolveOk,
   type SymbolResolveOption,
   type SymbolResolveResult,
-} from './shared/index.js';
-export {
+} from './shared/index.js';export {
   READ_TOOL_NAMES,
   registerReadTools,
 } from './registerReadTools.js';
+export {
+  getTransactionsHandler,
+  getTransactionsInput,
+  getTransactionsTool,
+  type GetTransactionsInput,
+  type TransactionRow,
+} from './get_transactions.js';
+export {
+  getWatchlistHandler,
+  getWatchlistInput,
+  getWatchlistTool,
+  type GetWatchlistInput,
+  type WatchlistRow,
+} from './get_watchlist.js';
+export {
+  proposeAddToWatchlistHandler,
+  proposeAddToWatchlistInput,
+  proposeAddToWatchlistTool,
+  proposeRemoveFromWatchlistHandler,
+  proposeRemoveFromWatchlistInput,
+  proposeRemoveFromWatchlistTool,
+  type ProposeAddToWatchlistInput,
+  type ProposeRemoveFromWatchlistInput,
+} from './propose_watchlist.js';
+export {
+  registerTxnWatchlistTools,
+  TXN_WATCHLIST_TOOL_NAMES,
+} from './registerTxnWatchlistTools.js';
 
 import { registerReadTools } from './registerReadTools.js';
+import { registerTxnWatchlistTools } from './registerTxnWatchlistTools.js';
 
-// Production load path: register #33 read tools when the tools package is imported.
+// Production load path: register #33 / #34 tools when the tools package is imported.
 registerReadTools();
+registerTxnWatchlistTools();
