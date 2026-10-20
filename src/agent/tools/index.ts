@@ -28,6 +28,7 @@ export {
   type ToolName,
 } from './labels.js';
 export {
+  addUtcDays,
   convertAmountSql,
   DEFAULT_DISPLAY_CURRENCY,
   DEFAULT_STATEMENT_TIMEOUT_MS,
@@ -47,6 +48,7 @@ export {
   withReadOnlyTx,
   SERIES_POINT_CAP,
   startDateForRange,
+  todayUtc,
   toIsoDate,
   type DownsampleResult,
   type HistoryRange,
@@ -55,8 +57,7 @@ export {
   type SymbolResolveOk,
   type SymbolResolveOption,
   type SymbolResolveResult,
-} from './shared/index.js';
-export {
+} from './shared/index.js';export {
   READ_TOOL_NAMES,
   registerReadTools,
 } from './registerReadTools.js';

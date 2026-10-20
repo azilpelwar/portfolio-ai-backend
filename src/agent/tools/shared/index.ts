@@ -39,3 +39,4 @@ export {
   roundDisplayOrNull,
   toIsoDate,
 } from './footnotes.js';
+export { addUtcDays, todayUtc } from './dates.js';
