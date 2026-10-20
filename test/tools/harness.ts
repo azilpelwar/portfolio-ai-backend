@@ -49,13 +49,21 @@ export const FX_GAP_LE_5_DATE = '2026-10-12';
 export const FX_GAP_GT_5_DATE = '2026-09-28';
 
 /**
- * B-only seed markers. A tool result for user A must never contain any of
- * these substrings (holdings/txns/watchlist often omit `user_id`).
+ * Marker split (Tester / Lead on #33):
+ *
+ * - **Owned** markers appear only on user-scoped rows (holdings lots, bank
+ *   accounts/txns, watchlist notes, portfolios, user ids). Use these for
+ *   `expectNoOtherUser` on user-data tools (`get_portfolio_summary`,
+ *   `get_holdings`, `get_net_worth_history`, …).
+ * - **Global** markers live on the shared `securities` / price tables
+ *   (tickers + company names). Global-data tools (`get_price_history`,
+ *   `get_fx_rates`, `resolveSymbol`) may legitimately return them — do **not**
+ *   use global markers for cross-user scoping on those tools.
  */
-export const TOOLS_USER_B_MARKERS = [
+
+/** B-owned markers (user-scoped data only). */
+export const TOOLS_USER_B_OWNED_MARKERS = [
   'user_tools_b',
-  'BONLY',
-  'Beta Only Corp',
   'Harness txn B',
   'bt_tools_b_',
   'ba_tools_b',
@@ -64,11 +72,28 @@ export const TOOLS_USER_B_MARKERS = [
   'B watches',
 ] as const;
 
-/**
- * A-only seed markers for the reverse check `expectNoOtherUser(result, 'A')`.
- */
-export const TOOLS_USER_A_MARKERS = [
+/** B global securities markers (OK in price/FX/symbol tools). */
+export const TOOLS_USER_B_GLOBAL_MARKERS = [
+  'BONLY',
+  'Beta Only Corp',
+] as const;
+
+/** @deprecated Prefer TOOLS_USER_B_OWNED_MARKERS; kept as owned alias. */
+export const TOOLS_USER_B_MARKERS = TOOLS_USER_B_OWNED_MARKERS;
+
+/** A-owned markers (user-scoped data only). */
+export const TOOLS_USER_A_OWNED_MARKERS = [
   'user_tools_a',
+  'Harness txn A',
+  'bt_tools_a_',
+  'ba_tools_a',
+  'Harness Bank A',
+  'A Portfolio',
+  'A watches',
+] as const;
+
+/** A global securities markers (OK in price/FX/symbol tools). */
+export const TOOLS_USER_A_GLOBAL_MARKERS = [
   'TAAPL',
   'TSHOP',
   'TINFY',
@@ -85,13 +110,13 @@ export const TOOLS_USER_A_MARKERS = [
   'Flat Gain Corp',
   'No Price Yet Inc',
   'Orphan Symbol Co',
-  'Harness txn A',
-  'bt_tools_a_',
-  'ba_tools_a',
-  'Harness Bank A',
-  'A Portfolio',
-  'A watches',
 ] as const;
+
+/** @deprecated Prefer TOOLS_USER_A_OWNED_MARKERS; kept as owned alias. */
+export const TOOLS_USER_A_MARKERS = TOOLS_USER_A_OWNED_MARKERS;
+
+/** Distinctive B holding market value (USD) — a leak into A's total is obvious. */
+export const TOOLS_B_DISTINCTIVE_VALUE = 777777.77;
 
 /** Harness security symbols (for cleanup / seed sync assertions). */
 export const TOOLS_HARNESS_SYMBOLS = [
@@ -105,6 +130,24 @@ export const TOOLS_HARNESS_SYMBOLS = [
   'BONLY',
 ] as const;
 
+/**
+ * Logical → seed ticker map. Import this in tool tests instead of hard-coding
+ * harness symbols (round-2 namespaced fakes).
+ */
+export const TOOLS_SYMBOL = {
+  AAPL: 'TAAPL',
+  SHOP: 'TSHOP',
+  INFY: 'TINFY',
+  VTI: 'TVTI',
+  INEUNC: 'TINEUNC',
+  FLAT: 'TFLAT',
+  NOPRICE: 'TNOPRICE',
+  ORPHAN: 'TORPHAN',
+  BONLY: 'BONLY',
+} as const;
+
+export type ToolsSymbolKey = keyof typeof TOOLS_SYMBOL;
+
 const FIXTURES_DIR = path.join(__dirname, '..', 'fixtures');
 const SEED_PATH = path.join(FIXTURES_DIR, 'tools_seed.sql');
 const CLEANUP_PATH = path.join(FIXTURES_DIR, 'tools_cleanup.sql');
@@ -114,6 +157,9 @@ export const shouldRunToolsDb =
 
 let sharedClient: Client | null = null;
 let conversationIds: { A: string; B: string } | null = null;
+
+/** Serialize cleanup+seed across parallel Jest workers on one disposable DB. */
+const TOOLS_SEED_LOCK_KEY = 733001;
 
 function createClient(): Client {
   return new Client({
@@ -165,28 +211,35 @@ export async function seedToolsDb(): Promise<Client> {
     await sharedClient.connect();
   }
 
-  await cleanupToolsDb();
-  const sql = fs.readFileSync(SEED_PATH, 'utf8');
-  await sharedClient.query(sql);
+  await sharedClient.query('SELECT pg_advisory_lock($1)', [TOOLS_SEED_LOCK_KEY]);
+  try {
+    await cleanupToolsDb();
+    const sql = fs.readFileSync(SEED_PATH, 'utf8');
+    await sharedClient.query(sql);
 
-  const conv = await sharedClient.query<{ user_id: string; id: string }>(
-    `SELECT user_id, id::text AS id
-       FROM conversations
-      WHERE user_id IN ($1, $2)`,
-    [TOOLS_USER.A, TOOLS_USER.B],
-  );
-  const byUser = Object.fromEntries(
-    conv.rows.map((r) => [r.user_id, r.id]),
-  ) as Record<string, string>;
-  if (!byUser[TOOLS_USER.A] || !byUser[TOOLS_USER.B]) {
-    throw new Error('tools_seed.sql did not create conversations for A and B');
+    const conv = await sharedClient.query<{ user_id: string; id: string }>(
+      `SELECT user_id, id::text AS id
+         FROM conversations
+        WHERE user_id IN ($1, $2)`,
+      [TOOLS_USER.A, TOOLS_USER.B],
+    );
+    const byUser = Object.fromEntries(
+      conv.rows.map((r) => [r.user_id, r.id]),
+    ) as Record<string, string>;
+    if (!byUser[TOOLS_USER.A] || !byUser[TOOLS_USER.B]) {
+      throw new Error('tools_seed.sql did not create conversations for A and B');
+    }
+    conversationIds = {
+      A: byUser[TOOLS_USER.A],
+      B: byUser[TOOLS_USER.B],
+    };
+
+    return sharedClient;
+  } finally {
+    await sharedClient.query('SELECT pg_advisory_unlock($1)', [
+      TOOLS_SEED_LOCK_KEY,
+    ]);
   }
-  conversationIds = {
-    A: byUser[TOOLS_USER.A],
-    B: byUser[TOOLS_USER.B],
-  };
-
-  return sharedClient;
 }
 
 /**
@@ -247,20 +300,36 @@ export function ctxFor(
   };
 }
 
-function markersFor(other: ToolsUserKey): readonly string[] {
-  return other === 'B' ? TOOLS_USER_B_MARKERS : TOOLS_USER_A_MARKERS;
+export type MarkerScope = 'owned' | 'all';
+
+function markersFor(
+  other: ToolsUserKey,
+  scope: MarkerScope = 'owned',
+): readonly string[] {
+  if (other === 'B') {
+    return scope === 'all'
+      ? [...TOOLS_USER_B_OWNED_MARKERS, ...TOOLS_USER_B_GLOBAL_MARKERS]
+      : TOOLS_USER_B_OWNED_MARKERS;
+  }
+  return scope === 'all'
+    ? [...TOOLS_USER_A_OWNED_MARKERS, ...TOOLS_USER_A_GLOBAL_MARKERS]
+    : TOOLS_USER_A_OWNED_MARKERS;
 }
 
 /**
- * Assert the serialized result never contains any seed marker for `other`
- * (default B). Catches cross-user leaks even when rows omit `user_id`.
+ * Assert the serialized result never contains seed markers for `other`
+ * (default B). Default scope is **owned** (user-scoped rows only) so
+ * global-data tools can return shared tickers like BONLY / TAAPL.
+ * Pass `scope: 'all'` only when asserting a payload that must not mention
+ * the other user's securities either.
  */
 export function expectNoOtherUser(
   result: unknown,
   other: ToolsUserKey = 'B',
+  scope: MarkerScope = 'owned',
 ): void {
   const blob = JSON.stringify(result);
-  const markers = markersFor(other);
+  const markers = markersFor(other, scope);
   const hits = markers.filter((m) => blob.includes(m));
   expect(hits).toEqual([]);
 }

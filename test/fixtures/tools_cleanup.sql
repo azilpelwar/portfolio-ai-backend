@@ -40,9 +40,11 @@ DELETE FROM portfolios
 DELETE FROM users
  WHERE user_id IN ('user_tools_a', 'user_tools_b');
 
--- Harness securities only (T*-prefixed / BONLY). Never delete AAPL/SHOP/etc.
+-- Harness securities only (T*-prefixed / BONLY). Never delete real tickers.
+-- Also drop any tools_seed-sourced prices (covers orphaned rows from older seeds).
 DELETE FROM security_prices
- WHERE security_id IN (
+ WHERE source = 'tools_seed'
+    OR security_id IN (
    SELECT id FROM securities
     WHERE symbol IN (
       'TAAPL', 'TSHOP', 'TINFY', 'TVTI', 'TINEUNC',

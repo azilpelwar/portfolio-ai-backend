@@ -7,6 +7,7 @@ import {
   ctxFor,
   seedToolsDb,
   shouldRunToolsDb,
+  TOOLS_SYMBOL,
 } from '../harness';
 
 if (process.env.CI === 'true' && !shouldRunToolsDb) {
@@ -27,37 +28,37 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   }
 
   it('resolves an exact unique symbol', async () => {
-    const result = await resolveSymbol(db(), 'AAPL');
+    const result = await resolveSymbol(db(), TOOLS_SYMBOL.AAPL);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.security.symbol).toBe('AAPL');
+    expect(result.security.symbol).toBe(TOOLS_SYMBOL.AAPL);
     expect(result.security.market).toBe('US');
   });
 
   it('resolves by case-insensitive name prefix', async () => {
-    const result = await resolveSymbol(db(), 'Apple');
+    const result = await resolveSymbol(db(), 'Tools Apple');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.security.symbol).toBe('AAPL');
+    expect(result.security.symbol).toBe(TOOLS_SYMBOL.AAPL);
   });
 
   it('returns AMBIGUOUS_SYMBOL for a dual-listed ticker [test]', async () => {
-    const result = await resolveSymbol(db(), 'SHOP');
+    const result = await resolveSymbol(db(), TOOLS_SYMBOL.SHOP);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('AMBIGUOUS_SYMBOL');
     expect(result.error.options).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ symbol: 'SHOP', market: 'US' }),
-        expect.objectContaining({ symbol: 'SHOP', market: 'CA' }),
+        expect.objectContaining({ symbol: TOOLS_SYMBOL.SHOP, market: 'US' }),
+        expect.objectContaining({ symbol: TOOLS_SYMBOL.SHOP, market: 'CA' }),
       ]),
     );
     expect(result.error.options).toHaveLength(2);
   });
 
   it('strips exchange suffix then still reports AMBIGUOUS when dual-listed', async () => {
-    // SHOP.TO base is SHOP → still two markets in the seed.
-    const result = await resolveSymbol(db(), 'SHOP.TO');
+    // `<TICKER>.TO` base still matches the dual-listed seed symbol.
+    const result = await resolveSymbol(db(), `${TOOLS_SYMBOL.SHOP}.TO`);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('AMBIGUOUS_SYMBOL');
