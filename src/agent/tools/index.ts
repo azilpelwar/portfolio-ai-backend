@@ -41,6 +41,7 @@ export {
   normalizeSymbolInput,
   resolveDisplayCurrency,
   resolveSymbol,
+  retryAsForSecurity,
   roundDisplay,
   roundDisplayOrNull,
   withReadOnlyTx,
@@ -52,6 +53,7 @@ export {
   type ResolvedSecurity,
   type SymbolResolveError,
   type SymbolResolveOk,
+  type SymbolResolveOption,
   type SymbolResolveResult,
 } from './shared/index.js';
 export {

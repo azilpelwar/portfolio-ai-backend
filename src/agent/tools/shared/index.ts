@@ -15,9 +15,11 @@ export {
 export {
   normalizeSymbolInput,
   resolveSymbol,
+  retryAsForSecurity,
   type ResolvedSecurity,
   type SymbolResolveError,
   type SymbolResolveOk,
+  type SymbolResolveOption,
   type SymbolResolveResult,
 } from './symbols.js';
 export {
