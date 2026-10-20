@@ -85,20 +85,34 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     }
   });
 
-  it('asOf is newest returned row when filtered [N2]', async () => {
-    const result = (await runTool(
-      'get_fx_rates',
-      { base: 'CAD', quote: 'INR' },
-      ctxFor('A'),
-    )) as { rows: Array<{ date: string }>; asOf: string };
-    // Only 2026-10-15 is seeded for CAD→INR; asOf must not be a global fx max
-    // from unrelated pairs when the filter returns a subset.
-    expect(result.rows.length).toBeGreaterThan(0);
-    const newest = result.rows.reduce(
-      (max, row) => (row.date > max ? row.date : max),
-      result.rows[0]!.date,
-    );
-    expect(result.asOf).toBe(newest);
-    expect(result.asOf).toBe(TOOLS_AS_OF);
+  it('asOf is newest returned row when filtered, not global max [B8/N2]', async () => {
+    const client = getToolsClient();
+    try {
+      // Newer unrelated pair — old code (global MAX) would report 2026-10-16.
+      await client.query(
+        `INSERT INTO fx_rates (base, quote, rate_date, rate, source)
+         VALUES ('USD', 'CAD', '2026-10-16', 1.37000000, 'tools_seed')`,
+      );
+      const globalMax = await client.query<{ d: string }>(
+        `SELECT MAX(rate_date)::text AS d FROM fx_rates`,
+      );
+      expect(globalMax.rows[0]!.d).toBe('2026-10-16');
+
+      const result = (await runTool(
+        'get_fx_rates',
+        { base: 'CAD', quote: 'INR' },
+        ctxFor('A'),
+      )) as { rows: Array<{ date: string }>; asOf: string };
+      expect(result.rows.length).toBeGreaterThan(0);
+      expect(result.asOf).toBe('2026-10-15');
+      expect(result.asOf).toBe(TOOLS_AS_OF);
+      expect(result.asOf).not.toBe('2026-10-16');
+    } finally {
+      await client.query(
+        `DELETE FROM fx_rates
+          WHERE source = 'tools_seed'
+            AND base = 'USD' AND quote = 'CAD' AND rate_date = '2026-10-16'`,
+      );
+    }
   });
 });

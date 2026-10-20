@@ -8,6 +8,7 @@ import { registerReadTools } from '../../src/agent/tools/registerReadTools';
 import { renderChartTool } from '../../src/agent/tools/render_chart';
 import { buildChart } from '../../src/agent/charts/buildChart';
 import { collapsePieSlices } from '../../src/agent/charts/pie';
+import { FOOTNOTE_FX_UNAVAILABLE } from '../../src/agent/tools/shared/footnotes';
 import {
   closeToolsDb,
   ctxFor,
@@ -254,9 +255,11 @@ const ALLOCATION_SECTOR_EXPECTED = {
     expectNoOtherUser(result, 'B', { scope: 'all' });
   });
 
-  it('holdings_bar top 10 with symbol ASC tie-break [B4]', async () => {
+  it('holdings_bar top 10 with symbol ASC tie-break [B7]', async () => {
     const client = getToolsClient();
-    const padSymbols = ['TPAD01', 'TPAD02', 'TPAD03', 'TPAD04', 'TPAD05'];
+    // Reverse insert order so lowest security_id is TPAD05 — proves symbol ASC,
+    // not insertion/id order.
+    const padSymbols = ['TPAD05', 'TPAD04', 'TPAD03', 'TPAD02', 'TPAD01'];
     try {
       for (const symbol of padSymbols) {
         await client.query(
@@ -291,21 +294,13 @@ const ALLOCATION_SECTOR_EXPECTED = {
       const result = await render({ kind: 'holdings_bar' });
       const chart = ChartPayloadSchema.parse(result.chart);
       expect(chart.series.CAD).toHaveLength(10);
-      // Top of list unchanged; pads fill the bottom of the top-10.
       expect(chart.series.CAD!.slice(0, 8).map((p) => p.x)).toEqual(
         HOLDINGS_BAR_EXPECTED.CAD.map((p) => p.x),
       );
-      const padLabels = chart.series.CAD!.slice(8).map((p) => p.x);
-      expect(padLabels).toHaveLength(2);
-      // Tie-break: equal $1.36 CAD → symbol ASC among remaining pads.
-      expect(padLabels[0]! < padLabels[1]!).toBe(true);
-      for (let i = 1; i < chart.series.CAD!.length; i++) {
-        const prev = chart.series.CAD![i - 1]!;
-        const cur = chart.series.CAD![i]!;
-        expect(
-          prev.y > cur.y || (prev.y === cur.y && prev.x <= cur.x),
-        ).toBe(true);
-      }
+      expect(chart.series.CAD!.slice(8)).toEqual([
+        { x: 'TPAD01', y: 1.36 },
+        { x: 'TPAD02', y: 1.36 },
+      ]);
     } finally {
       await client.query(
         `DELETE FROM holdings WHERE user_id = 'user_tools_a' AND symbol LIKE 'TPAD%'`,
@@ -317,6 +312,72 @@ const ALLOCATION_SECTOR_EXPECTED = {
       );
       await client.query(`DELETE FROM securities WHERE symbol LIKE 'TPAD%'`);
     }
+  });
+
+  it('holdings_bar sums lots that share security_id (no double count) [N32]', async () => {
+    const client = getToolsClient();
+    try {
+      // Second TAAPL lot, same security_id, different broker_source / raw symbol text.
+      await client.query(
+        `INSERT INTO holdings (
+           user_id, portfolio_id, symbol, company_name, shares, average_price,
+           current_price, currency, broker_source, security_id, total_invested, current_value
+         )
+         SELECT 'user_tools_a', p.id, 'TAAPL', 'Tools Apple lot 2', 5, 150, 190, 'USD',
+                'manual_n32', s.id, 750, 950
+           FROM portfolios p
+           JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
+          WHERE p.user_id = 'user_tools_a'`,
+      );
+      const result = await render({ kind: 'holdings_bar' });
+      const chart = ChartPayloadSchema.parse(result.chart);
+      const taaplBars = chart.series.CAD!.filter((p) => p.x === 'TAAPL');
+      expect(taaplBars).toHaveLength(1);
+      // (10+5) × 190 × 1.36 = 3876
+      expect(taaplBars[0]!.y).toBeCloseTo(3876, 2);
+    } finally {
+      await client.query(
+        `DELETE FROM holdings
+          WHERE user_id = 'user_tools_a' AND broker_source = 'manual_n32'`,
+      );
+    }
+  });
+
+  it('holdings_bar drops missing-FX bars (never 0) + FOOTNOTE_FX_UNAVAILABLE [N33]', async () => {
+    const client = getToolsClient();
+    try {
+      // Remove every INR path so USD/CAD→INR conversion returns NULL for all bars.
+      await client.query(
+        `DELETE FROM fx_rates
+          WHERE source = 'tools_seed'
+            AND (base = 'INR' OR quote = 'INR')`,
+      );
+      const result = await render({ kind: 'holdings_bar' });
+      const chart = ChartPayloadSchema.parse(result.chart);
+      expect(chart.series.CAD!.some((p) => p.x === 'TAAPL')).toBe(true);
+      // INR series must omit bars rather than plotting 0.
+      expect(chart.series.INR).toEqual([]);
+      expect(chart.footnotes).toContain(FOOTNOTE_FX_UNAVAILABLE);
+    } finally {
+      await seedToolsDb();
+    }
+  });
+
+  it('allocation by holding uses security_id groups + TSHOP suffixes [N34]', async () => {
+    const result = await render({
+      kind: 'allocation',
+      groupBy: 'holding',
+    });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    const keys = chart.series.CAD!.map((p) => p.x);
+    expect(keys).toEqual(
+      expect.arrayContaining(['TSHOP.TO', 'TSHOP.NYSE', 'TAAPL']),
+    );
+    expect(keys.filter((k) => k === 'TSHOP')).toHaveLength(0);
+    const shopTo = chart.series.CAD!.find((p) => p.x === 'TSHOP.TO');
+    const shopUs = chart.series.CAD!.find((p) => p.x === 'TSHOP.NYSE');
+    expect(shopTo?.y).toBeCloseTo(2200, 2);
+    expect(shopUs?.y).toBeCloseTo(1088, 2);
   });
 
   it('fx_rate uses BASE/QUOTE symbol with quote-key series [test]', async () => {
