@@ -76,3 +76,12 @@ None. M3 uses tables from `002_chat_agent.sql`.
 ### Questions for Ankur
 
 None for M3. Memory confirm waits for M8.
+
+## Tech debt — #41 and #31
+
+- **Commits:** `453a627` `fix(agent): fail fast on missing DB env and split unlinked holding groups` (`Closes #41`) and `422f372` `fix(m1): prove rule 2 keep-existing and name the no-ISIN skip reason` (`Closes #31`).
+- **#41:** `getAgentPool()` throws outside `CI=true` when `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, or `DB_PASSWORD` is missing. The message lists names only. CI still defaults so disposable Postgres tests keep working. Tests: `fails fast outside CI when DB_* is missing and does not echo values`, `allows missing DB_* when CI=true`.
+- **#41 N37:** holdings with a null `security_id` group by `(symbol, currency)`. Two USD lots of `DUALORPH` sum to one bar; the CAD lot is a second bar. When those labels would collide, the chart suffixes the currency (`DUALORPH (USD)` / `DUALORPH (CAD)`). Linked lots still group by `security_id` only. Test: `null security_id lots with the same symbol and different currencies stay separate [N37]`.
+- **#31:** the rule 2 unit test now uses an `OTHER` decision, which would be a downgrade without the rule 2 exemption. The unmapped-label keep asserts the exact string `would downgrade (unmapped label)`. An INE row present on the NSE list by symbol but not by ISIN is `would downgrade (no ISIN hit)`. Test: `INE symbol hit without ISIN hit is would downgrade (no ISIN hit)`.
+- **Migrations / SSM / serverless:** none.
+
