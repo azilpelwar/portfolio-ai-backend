@@ -1,5 +1,6 @@
 import {
   ActionTypeSchema,
+  ApiErrorCodeSchema,
   ApiErrorSchema,
   ChatRequestSchema,
   DoneEventSchema,
@@ -59,6 +60,12 @@ describe('contract (page 3)', () => {
       });
       expect(parsed.error.code).toBe(
         'SOME_FUTURE_CODE_NOT_IN_REFERENCE_LIST',
+      );
+    });
+
+    it('reference list includes UNKNOWN_SYMBOL and AMBIGUOUS_SYMBOL', () => {
+      expect(ApiErrorCodeSchema.options).toEqual(
+        expect.arrayContaining(['UNKNOWN_SYMBOL', 'AMBIGUOUS_SYMBOL']),
       );
     });
   });
