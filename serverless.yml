@@ -482,12 +482,6 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: chart
-      DB_HOST: ${env:DB_HOST, 'localhost'}
-      DB_PORT: ${env:DB_PORT, '5432'}
-      DB_NAME: ${env:DB_NAME, 'portfolio_ai'}
-      DB_USER: ${env:DB_USER, 'postgres'}
-      DB_PASSWORD: ${env:DB_PASSWORD, 'postgres'}
-      DB_SSL: ${env:DB_SSL, 'false'}
 
   # Email Transaction Parser for Bank Transactions
   emailTransactionParser:
