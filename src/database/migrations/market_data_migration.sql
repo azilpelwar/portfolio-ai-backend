@@ -1,8 +1,12 @@
 -- =============================================================================
 -- Migration: market data (securities, EOD prices, FX) + nightly portfolio snapshots
--- Rename 00X to the next free number in src/database/migrations/.
+-- Counts as 001 (filename kept; already applied on the live database).
 -- Never apply schema.sql to the live DB (it drops tables).
--- Rollback: 00X_market_data_rollback.sql
+--
+-- Idempotent for CI double-apply (IF NOT EXISTS / OR REPLACE). Live DB is not
+-- re-run by bots — Ankur applies forward-only.
+--
+-- Manual rollback: drop securities-related tables/columns added here (dev only).
 -- =============================================================================
 
 BEGIN;
@@ -14,7 +18,7 @@ BEGIN;
 --   Yahoo SHOP.TO / INFY.NS, Alpha Vantage SHOP.TRT, Tiingo AAPL, NSE bhavcopy by ISIN.
 -- symbol_overrides holds exceptions, e.g. {"alphavantage":"GPV.TRV","yahoo":"GPV.V"}.
 -- -----------------------------------------------------------------------------
-CREATE TABLE securities (
+CREATE TABLE IF NOT EXISTS securities (
     id                SERIAL PRIMARY KEY,
     market            VARCHAR(2)   NOT NULL CHECK (market IN ('US', 'CA', 'IN')),
     symbol            VARCHAR(50)  NOT NULL,
@@ -33,14 +37,14 @@ CREATE TABLE securities (
     CONSTRAINT uq_securities_market_symbol UNIQUE (market, symbol)
 );
 
-CREATE UNIQUE INDEX uq_securities_isin ON securities (isin) WHERE isin IS NOT NULL;
-CREATE INDEX idx_securities_active_market ON securities (market) WHERE is_active;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_securities_isin ON securities (isin) WHERE isin IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_securities_active_market ON securities (market) WHERE is_active;
 
 -- -----------------------------------------------------------------------------
 -- security_prices: one row per security per trading day (EOD).
 -- Unadjusted prices: the close that day, which is what a holding was worth.
 -- -----------------------------------------------------------------------------
-CREATE TABLE security_prices (
+CREATE TABLE IF NOT EXISTS security_prices (
     security_id  INTEGER       NOT NULL REFERENCES securities(id) ON DELETE CASCADE,
     price_date   DATE          NOT NULL,            -- trading date in the exchange's timezone
     close        NUMERIC(18,6) NOT NULL CHECK (close > 0),
@@ -55,13 +59,13 @@ CREATE TABLE security_prices (
     PRIMARY KEY (security_id, price_date)
 );
 -- The PK already serves "latest price per security" (ORDER BY price_date DESC).
-CREATE INDEX idx_security_prices_date ON security_prices (price_date);
+CREATE INDEX IF NOT EXISTS idx_security_prices_date ON security_prices (price_date);
 
 -- -----------------------------------------------------------------------------
 -- fx_rates: daily rates, stored USD-based only (USD->CAD, USD->INR, ...).
 -- Cross rates are derived on read: rate(A->B) = usdB / usdA.
 -- -----------------------------------------------------------------------------
-CREATE TABLE fx_rates (
+CREATE TABLE IF NOT EXISTS fx_rates (
     base        VARCHAR(3)    NOT NULL,
     quote       VARCHAR(3)    NOT NULL,
     rate_date   DATE          NOT NULL,
@@ -76,7 +80,7 @@ CREATE TABLE fx_rates (
 -- job_runs: one row per nightly job run. The snapshot job reads this to confirm
 -- today's market-data run finished before valuing holdings.
 -- -----------------------------------------------------------------------------
-CREATE TABLE job_runs (
+CREATE TABLE IF NOT EXISTS job_runs (
     id           BIGSERIAL    PRIMARY KEY,
     job_name     VARCHAR(50)  NOT NULL,             -- market_data_sync, portfolio_snapshot, market_data_backfill
     run_date     DATE         NOT NULL,             -- business date the run covers (America/Toronto)
@@ -87,14 +91,14 @@ CREATE TABLE job_runs (
     stats        JSONB        NOT NULL DEFAULT '{}'::jsonb,   -- counts, failed symbols, duration
     error        TEXT
 );
-CREATE INDEX idx_job_runs_name_date ON job_runs (job_name, run_date DESC);
+CREATE INDEX IF NOT EXISTS idx_job_runs_name_date ON job_runs (job_name, run_date DESC);
 
 -- -----------------------------------------------------------------------------
 -- holding_snapshots: what each holding was worth at each night's close.
 -- Deliberately NO foreign key to holdings: history must survive a holding being
 -- deleted or re-synced. Values are in the holding's own currency.
 -- -----------------------------------------------------------------------------
-CREATE TABLE holding_snapshots (
+CREATE TABLE IF NOT EXISTS holding_snapshots (
     snapshot_date     DATE          NOT NULL,
     holding_id        INTEGER       NOT NULL,
     user_id           VARCHAR(255)  NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -111,13 +115,13 @@ CREATE TABLE holding_snapshots (
     created_at        TIMESTAMPTZ   NOT NULL DEFAULT now(),
     PRIMARY KEY (snapshot_date, holding_id)
 );
-CREATE INDEX idx_holding_snapshots_user_date ON holding_snapshots (user_id, snapshot_date);
+CREATE INDEX IF NOT EXISTS idx_holding_snapshots_user_date ON holding_snapshots (user_id, snapshot_date);
 
 -- -----------------------------------------------------------------------------
 -- portfolio_snapshots: per user, per day, per currency totals (native currency).
 -- Read path for the net worth chart; convert with fx_rates of the same date.
 -- -----------------------------------------------------------------------------
-CREATE TABLE portfolio_snapshots (
+CREATE TABLE IF NOT EXISTS portfolio_snapshots (
     user_id          VARCHAR(255)  NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     snapshot_date    DATE          NOT NULL,
     currency         VARCHAR(3)    NOT NULL,
@@ -133,8 +137,8 @@ CREATE TABLE portfolio_snapshots (
 -- holdings: link to securities. Nullable; the jobs backfill it.
 -- -----------------------------------------------------------------------------
 ALTER TABLE holdings
-    ADD COLUMN security_id INTEGER REFERENCES securities(id) ON DELETE SET NULL;
-CREATE INDEX idx_holdings_security_id ON holdings (security_id);
+    ADD COLUMN IF NOT EXISTS security_id INTEGER REFERENCES securities(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_holdings_security_id ON holdings (security_id);
 
 -- -----------------------------------------------------------------------------
 -- updated_at trigger for securities (function already exists in schema.sql;
@@ -148,6 +152,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+DROP TRIGGER IF EXISTS update_securities_updated_at ON securities;
 CREATE TRIGGER update_securities_updated_at
     BEFORE UPDATE ON securities
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
@@ -155,7 +160,7 @@ CREATE TRIGGER update_securities_updated_at
 -- -----------------------------------------------------------------------------
 -- Convenience view: latest price per security.
 -- -----------------------------------------------------------------------------
-CREATE VIEW latest_security_prices AS
+CREATE OR REPLACE VIEW latest_security_prices AS
 SELECT DISTINCT ON (sp.security_id)
        sp.security_id, sp.price_date, sp.close, sp.prev_close, sp.source, sp.fetched_at
 FROM security_prices sp

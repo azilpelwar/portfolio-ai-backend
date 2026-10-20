@@ -147,15 +147,20 @@ async function main() {
 
   try {
     await runSqlFile(client, SCHEMA_PATH, 'src/database/schema.sql (base)');
-    for (const file of migrationFiles) {
-      await runSqlFile(
-        client,
-        path.join(MIGRATIONS_DIR, file),
-        `migrations/${file}`,
+    for (const pass of [1, 2]) {
+      process.stdout.write(
+        `Migration pass ${pass}/${2} (${migrationFiles.length} file(s))...\n`,
       );
+      for (const file of migrationFiles) {
+        await runSqlFile(
+          client,
+          path.join(MIGRATIONS_DIR, file),
+          `migrations/${file} (pass ${pass})`,
+        );
+      }
     }
     process.stdout.write(
-      `Done. Applied base schema + ${migrationFiles.length} migration(s).\n`,
+      `Done. Applied base schema + ${migrationFiles.length} migration(s) twice.\n`,
     );
   } finally {
     await client.end();
