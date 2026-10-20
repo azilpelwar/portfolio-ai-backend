@@ -261,19 +261,45 @@ describe('expectNoOtherUser markers (unit)', () => {
       ]);
     });
 
-    it('has about 20 bank transactions and watchlist rows', async () => {
+    it('has 55+ bank transactions (cap fixture) and exact watchlist rows', async () => {
       const client = getToolsClient();
       const tx = await client.query(
         `SELECT COUNT(*)::int AS n FROM bank_transactions WHERE user_id = $1`,
         [TOOLS_USER.A],
       );
-      expect(tx.rows[0].n).toBe(20);
+      // 55 in-window numbered + 1 old + 1 injection description
+      expect(tx.rows[0].n).toBe(57);
 
-      const wl = await client.query(
-        `SELECT COUNT(*)::int AS n FROM watchlist WHERE user_id = $1`,
+      const inWindow = await client.query(
+        `SELECT COUNT(*)::int AS n FROM bank_transactions
+          WHERE user_id = $1
+            AND transaction_date >= CURRENT_DATE - INTERVAL '30 days'
+            AND transaction_date <= CURRENT_DATE`,
         [TOOLS_USER.A],
       );
-      expect(wl.rows[0].n).toBeGreaterThanOrEqual(2);
+      expect(inWindow.rows[0].n).toBe(56);
+
+      const wl = await client.query(
+        `SELECT s.symbol, w.note
+           FROM watchlist w
+           JOIN securities s ON s.id = w.security_id
+          WHERE w.user_id = $1
+          ORDER BY s.symbol`,
+        [TOOLS_USER.A],
+      );
+      expect(wl.rows).toEqual([
+        { symbol: 'TAAPL', note: 'A watches TAAPL' },
+        { symbol: 'TVTI', note: 'A watches TVTI' },
+      ]);
+
+      const wlB = await client.query(
+        `SELECT s.symbol, w.note
+           FROM watchlist w
+           JOIN securities s ON s.id = w.security_id
+          WHERE w.user_id = $1`,
+        [TOOLS_USER.B],
+      );
+      expect(wlB.rows).toEqual([{ symbol: 'BONLY', note: 'B watches BONLY' }]);
     });
 
     it('exported owned + global markers exist in the seeded DB', async () => {
