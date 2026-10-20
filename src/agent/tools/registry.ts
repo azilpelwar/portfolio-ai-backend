@@ -58,11 +58,47 @@ export type ToolErrorResult = {
 
 export const TOOL_FAILED_MESSAGE = 'Data is temporarily unavailable.' as const;
 
+/** Matches userId / user_id (any casing) — forbidden on tool input schemas. */
+const USER_ID_KEY_RE = /^user_?id$/i;
+
 const tools = new Map<string, ToolDefinition>();
 
 /**
- * Register a tool. Throws if a tool with the same name is already registered.
- * Production tools register at module load; tests register a dummy then clear.
+ * Enforce registry invariants on a tool's zod input:
+ * - must be a ZodObject with `.strict()` (`_def.unknownKeys === 'strict'`)
+ * - must not declare a `userId` / `user_id` field (auth comes from ToolContext)
+ */
+export function assertStrictToolInput(
+  toolName: string,
+  input: z.ZodTypeAny,
+): void {
+  if (!(input instanceof z.ZodObject)) {
+    throw new Error(
+      `Tool "${toolName}": input must be a zod object (got ${input._def.typeName})`,
+    );
+  }
+
+  const unknownKeys = (input as z.ZodObject<z.ZodRawShape>)._def.unknownKeys;
+  if (unknownKeys !== 'strict') {
+    throw new Error(
+      `Tool "${toolName}": input must use .strict() (unknownKeys=${String(unknownKeys)})`,
+    );
+  }
+
+  for (const key of Object.keys(input.shape)) {
+    if (USER_ID_KEY_RE.test(key)) {
+      throw new Error(
+        `Tool "${toolName}": input must not declare "${key}" (user identity comes from ToolContext)`,
+      );
+    }
+  }
+}
+
+/**
+ * Register a tool. Throws if a tool with the same name is already registered,
+ * if the input schema is not a `.strict()` ZodObject, or if the shape includes
+ * a userId/user_id key. Production tools register at module load; tests
+ * register a dummy then clear.
  */
 export function registerTool<I extends z.ZodTypeAny>(
   tool: ToolDefinition<I>,
@@ -70,6 +106,7 @@ export function registerTool<I extends z.ZodTypeAny>(
   if (tools.has(tool.name)) {
     throw new Error(`Tool already registered: ${tool.name}`);
   }
+  assertStrictToolInput(tool.name, tool.input);
   tools.set(tool.name, tool as unknown as ToolDefinition);
 }
 

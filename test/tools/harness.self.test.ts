@@ -21,6 +21,13 @@ import {
   TOOLS_USER,
 } from './harness';
 
+// In CI the disposable Postgres must be available — never silently skip there.
+if (process.env.CI === 'true' && !shouldRunToolsDb) {
+  throw new Error(
+    'tools harness self-test: CI=true but shouldRunToolsDb is false',
+  );
+}
+
 (shouldRunToolsDb ? describe : describe.skip)(
   'tools harness seed self-test',
   () => {

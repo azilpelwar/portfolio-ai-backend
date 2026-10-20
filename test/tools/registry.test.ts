@@ -28,6 +28,33 @@ describe('tool registry', () => {
     expect(toBedrockToolSpecs()).toEqual([]);
   });
 
+  it('rejects a non-strict ZodObject at registration', () => {
+    const tool = makeDummyTool({
+      name: '__nonstrict_tool',
+      input: z.object({ q: z.string().optional() }),
+    });
+    expect(() => registerTool(tool)).toThrow(/\.strict\(\)|unknownKeys/i);
+    expect(listTools()).toEqual([]);
+  });
+
+  it('rejects input schemas that declare userId / user_id at registration', () => {
+    for (const key of ['userId', 'user_id', 'USERID', 'User_Id'] as const) {
+      const tool = makeDummyTool({
+        name: `__forbidden_${key}`,
+        input: z
+          .object({
+            [key]: z.string().optional(),
+            q: z.string().optional(),
+          })
+          .strict(),
+      });
+      expect(() => registerTool(tool)).toThrow(
+        new RegExp(`must not declare "${key}"`, 'i'),
+      );
+    }
+    expect(listTools()).toEqual([]);
+  });
+
   it('exposes name, label, Bedrock toolSpec JSON schema, and handler', async () => {
     const tool = makeDummyTool({
       name: '__spec_tool',
