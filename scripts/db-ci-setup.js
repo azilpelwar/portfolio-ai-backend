@@ -147,15 +147,36 @@ async function main() {
 
   try {
     await runSqlFile(client, SCHEMA_PATH, 'src/database/schema.sql (base)');
+
+    // Pass 1: every file in apply order (including 001 / market_data_migration.sql).
+    process.stdout.write(
+      `Migration pass 1/2 — all ${migrationFiles.length} file(s)...\n`,
+    );
     for (const file of migrationFiles) {
       await runSqlFile(
         client,
         path.join(MIGRATIONS_DIR, file),
-        `migrations/${file}`,
+        `migrations/${file} (pass 1)`,
       );
     }
+
+    // Pass 2: re-run only migrations after 001. market_data_migration.sql is
+    // already applied on the live DB and is intentionally not edited to become
+    // idempotent; CI proves 002+ re-run cleanly.
+    const rerunnable = migrationFiles.slice(1);
     process.stdout.write(
-      `Done. Applied base schema + ${migrationFiles.length} migration(s).\n`,
+      `Migration pass 2/2 — re-run ${rerunnable.length} file(s) after 001...\n`,
+    );
+    for (const file of rerunnable) {
+      await runSqlFile(
+        client,
+        path.join(MIGRATIONS_DIR, file),
+        `migrations/${file} (pass 2)`,
+      );
+    }
+
+    process.stdout.write(
+      `Done. Applied base schema + ${migrationFiles.length} migration(s); re-ran ${rerunnable.length} after 001.\n`,
     );
   } finally {
     await client.end();

@@ -8,7 +8,6 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- **M1:** `002_chat_agent.sql` (Migration A), then `003_sector_classification.sql` (Migration B)
 - **Phase 1.5:** starts at `004_`
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
@@ -22,6 +21,8 @@ Postgres container only — never against a real database).
 | # | File | Counts as | Date applied to dev |
 |---|------|-----------|---------------------|
 | 1 | `market_data_migration.sql` | 001 | |
+| 2 | `002_chat_agent.sql` | 002 | |
+| 3 | `003_sector_classification.sql` | 003 | |
 <!-- migration-apply-order:end -->
 
 ## How CI applies
@@ -35,4 +36,7 @@ That script refuses unless **all** of: `CI=true`, `DB_HOST` in
 
 1. Executes `src/database/schema.sql` as the base schema (disposable container only).
 2. Parses the table between the `migration-apply-order` markers above.
-3. Applies each listed `.sql` file in row order via `pg`.
+3. Applies each listed `.sql` file in row order via `pg` (pass 1, including 001).
+4. Re-applies every file **after** `market_data_migration.sql` (pass 2). 001 is
+   already applied on the live DB and is not modified for idempotency; pass 2
+   proves 002+ re-run cleanly. Any error on pass 2 fails the job.
