@@ -42,26 +42,43 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     expect(result.security.symbol).toBe(TOOLS_SYMBOL.AAPL);
   });
 
-  it('returns AMBIGUOUS_SYMBOL for a dual-listed ticker [test]', async () => {
+  it('returns AMBIGUOUS_SYMBOL with retryAs for a bare dual-listed ticker [test]', async () => {
     const result = await resolveSymbol(db(), TOOLS_SYMBOL.SHOP);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('AMBIGUOUS_SYMBOL');
     expect(result.error.options).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ symbol: TOOLS_SYMBOL.SHOP, market: 'US' }),
-        expect.objectContaining({ symbol: TOOLS_SYMBOL.SHOP, market: 'CA' }),
+        expect.objectContaining({
+          symbol: TOOLS_SYMBOL.SHOP,
+          market: 'US',
+          retryAs: `${TOOLS_SYMBOL.SHOP}.NYSE`,
+        }),
+        expect.objectContaining({
+          symbol: TOOLS_SYMBOL.SHOP,
+          market: 'CA',
+          retryAs: `${TOOLS_SYMBOL.SHOP}.TO`,
+        }),
       ]),
     );
     expect(result.error.options).toHaveLength(2);
+    expect(result.error.message).toMatch(/retryAs|suffixed|\.TO/i);
   });
 
-  it('strips exchange suffix then still reports AMBIGUOUS when dual-listed', async () => {
-    // `<TICKER>.TO` base still matches the dual-listed seed symbol.
+  it('resolves TSHOP.TO to the CA listing [test]', async () => {
     const result = await resolveSymbol(db(), `${TOOLS_SYMBOL.SHOP}.TO`);
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.code).toBe('AMBIGUOUS_SYMBOL');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.security.symbol).toBe(TOOLS_SYMBOL.SHOP);
+    expect(result.security.market).toBe('CA');
+  });
+
+  it('resolves TSHOP.NYSE to the US listing [test]', async () => {
+    const result = await resolveSymbol(db(), `${TOOLS_SYMBOL.SHOP}.NYSE`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.security.symbol).toBe(TOOLS_SYMBOL.SHOP);
+    expect(result.security.market).toBe('US');
   });
 
   it('returns UNKNOWN_SYMBOL when nothing matches', async () => {

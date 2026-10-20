@@ -56,8 +56,44 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       'get_price_history',
       { symbol: TOOLS_SYMBOL.SHOP, range: '1M' },
       ctxFor('A'),
-    )) as { error: { code: string } };
+    )) as {
+      error: {
+        code: string;
+        options?: Array<{ retryAs: string; market: string }>;
+      };
+    };
     expect(result.error.code).toBe('AMBIGUOUS_SYMBOL');
+    expect(result.error.options).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          market: 'CA',
+          retryAs: `${TOOLS_SYMBOL.SHOP}.TO`,
+        }),
+      ]),
+    );
+  });
+
+  it('resolves TSHOP.TO to the CA series [test]', async () => {
+    const result = (await runTool(
+      'get_price_history',
+      { symbol: `${TOOLS_SYMBOL.SHOP}.TO`, range: '1M' },
+      ctxFor('A'),
+    )) as {
+      symbol: string;
+      market: string;
+      currency: string;
+      rows: Array<{ date: string; close: number }>;
+      error?: { code: string };
+    };
+    expect(result.error).toBeUndefined();
+    expect(result.symbol).toBe(TOOLS_SYMBOL.SHOP);
+    expect(result.market).toBe('CA');
+    expect(result.currency).toBe('CAD');
+    expect(result.rows.length).toBeGreaterThan(0);
+    const last = result.rows[result.rows.length - 1]!;
+    // Seed CA TSHOP as-of close is 110; history series is ~100-base + drift.
+    expect(last.close).toBeGreaterThan(100);
+    expect(last.close).toBeLessThan(120);
   });
 
   it('rejects invalid range [test]', async () => {
