@@ -2,8 +2,8 @@
  * Page-3 tool trace labels (fixed strings for the UI progress line).
  * Source of truth: Notion page 3 — API Contract.
  *
- * Real tools register in sibling M2 issues (#33–#35); this map is the
- * authoritative label list every tool must use verbatim.
+ * Includes Phase 1 tools and Phase 1.5 `search_*` labels so the pin test
+ * covers every page-3 progress string. Real tools register in #33–#35.
  */
 
 export const TOOL_LABELS = {
@@ -19,6 +19,10 @@ export const TOOL_LABELS = {
   propose_save_memory: 'Preparing a change for you to confirm',
   propose_forget_memory: 'Preparing a change for you to confirm',
   render_chart: 'Drawing a chart',
+  /** Phase 1.5 (page 3). */
+  search_transactions: 'Searching transactions',
+  /** Phase 1.5 (page 3). */
+  search_knowledge: 'Searching the help library',
 } as const;
 
 export type ToolName = keyof typeof TOOL_LABELS;

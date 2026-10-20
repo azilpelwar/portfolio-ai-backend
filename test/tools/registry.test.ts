@@ -55,6 +55,95 @@ describe('tool registry', () => {
     expect(listTools()).toEqual([]);
   });
 
+  it('rejects a nested non-strict object at registration', () => {
+    const tool = makeDummyTool({
+      name: '__nested_nonstrict',
+      input: z
+        .object({
+          filter: z.object({ sector: z.string().optional() }),
+        })
+        .strict(),
+    });
+    expect(() => registerTool(tool)).toThrow(/input\.filter.*\.strict\(\)/i);
+    expect(listTools()).toEqual([]);
+  });
+
+  it('rejects userId on a nested object or array element at registration', () => {
+    const nested = makeDummyTool({
+      name: '__nested_userid',
+      input: z
+        .object({
+          meta: z
+            .object({
+              userId: z.string().optional(),
+            })
+            .strict(),
+        })
+        .strict(),
+    });
+    expect(() => registerTool(nested)).toThrow(/userId/i);
+
+    const inArray = makeDummyTool({
+      name: '__array_userid',
+      input: z
+        .object({
+          items: z.array(
+            z
+              .object({
+                user_id: z.string().optional(),
+              })
+              .strict(),
+          ),
+        })
+        .strict(),
+    });
+    expect(() => registerTool(inArray)).toThrow(/user_id/i);
+
+    const optionalNested = makeDummyTool({
+      name: '__optional_nested_userid',
+      input: z
+        .object({
+          meta: z
+            .object({
+              userId: z.string(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict(),
+    });
+    expect(() => registerTool(optionalNested)).toThrow(/userId/i);
+
+    expect(listTools()).toEqual([]);
+  });
+
+  it('accepts nested strict objects without userId keys', () => {
+    const tool = makeDummyTool({
+      name: '__nested_ok',
+      input: z
+        .object({
+          filter: z
+            .object({
+              sector: z.string().optional(),
+            })
+            .strict()
+            .optional(),
+          tags: z
+            .array(
+              z
+                .object({
+                  name: z.string(),
+                })
+                .strict(),
+            )
+            .optional(),
+        })
+        .strict(),
+    });
+    expect(() => registerTool(tool)).not.toThrow();
+    expect(listTools()).toHaveLength(1);
+  });
+
   it('exposes name, label, Bedrock toolSpec JSON schema, and handler', async () => {
     const tool = makeDummyTool({
       name: '__spec_tool',

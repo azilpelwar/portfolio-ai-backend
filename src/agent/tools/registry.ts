@@ -64,41 +64,82 @@ const USER_ID_KEY_RE = /^user_?id$/i;
 const tools = new Map<string, ToolDefinition>();
 
 /**
- * Enforce registry invariants on a tool's zod input:
- * - must be a ZodObject with `.strict()` (`_def.unknownKeys === 'strict'`)
- * - must not declare a `userId` / `user_id` field (auth comes from ToolContext)
+ * Unwrap optional / nullable / default / effects wrappers to the inner schema.
  */
-export function assertStrictToolInput(
-  toolName: string,
-  input: z.ZodTypeAny,
-): void {
-  if (!(input instanceof z.ZodObject)) {
-    throw new Error(
-      `Tool "${toolName}": input must be a zod object (got ${input._def.typeName})`,
-    );
+function unwrapZod(schema: z.ZodTypeAny): z.ZodTypeAny {
+  let cur: z.ZodTypeAny = schema;
+  for (;;) {
+    if (
+      cur instanceof z.ZodOptional ||
+      cur instanceof z.ZodNullable ||
+      cur instanceof z.ZodDefault
+    ) {
+      cur = cur._def.innerType as z.ZodTypeAny;
+      continue;
+    }
+    if (cur instanceof z.ZodEffects) {
+      cur = cur._def.schema as z.ZodTypeAny;
+      continue;
+    }
+    break;
   }
+  return cur;
+}
 
-  const unknownKeys = (input as z.ZodObject<z.ZodRawShape>)._def.unknownKeys;
+function assertObjectStrictAndNoUserId(
+  toolName: string,
+  obj: z.ZodObject<z.ZodRawShape>,
+  path: string,
+): void {
+  const unknownKeys = obj._def.unknownKeys;
   if (unknownKeys !== 'strict') {
     throw new Error(
-      `Tool "${toolName}": input must use .strict() (unknownKeys=${String(unknownKeys)})`,
+      `Tool "${toolName}": ${path} must use .strict() (unknownKeys=${String(unknownKeys)})`,
     );
   }
 
-  for (const key of Object.keys(input.shape)) {
+  for (const [key, field] of Object.entries(obj.shape)) {
     if (USER_ID_KEY_RE.test(key)) {
       throw new Error(
-        `Tool "${toolName}": input must not declare "${key}" (user identity comes from ToolContext)`,
+        `Tool "${toolName}": ${path} must not declare "${key}" (user identity comes from ToolContext)`,
       );
+    }
+
+    const inner = unwrapZod(field as z.ZodTypeAny);
+    if (inner instanceof z.ZodObject) {
+      assertObjectStrictAndNoUserId(toolName, inner, `${path}.${key}`);
+    } else if (inner instanceof z.ZodArray) {
+      const elem = unwrapZod(inner._def.type as z.ZodTypeAny);
+      if (elem instanceof z.ZodObject) {
+        assertObjectStrictAndNoUserId(toolName, elem, `${path}.${key}[]`);
+      }
     }
   }
 }
 
 /**
+ * Enforce registry invariants on a tool's zod input (recursively):
+ * - top-level must be a ZodObject
+ * - every ZodObject (nested or array element) must be `.strict()`
+ * - no object may declare a `userId` / `user_id` field
+ */
+export function assertStrictToolInput(
+  toolName: string,
+  input: z.ZodTypeAny,
+): void {
+  const root = unwrapZod(input);
+  if (!(root instanceof z.ZodObject)) {
+    throw new Error(
+      `Tool "${toolName}": input must be a zod object (got ${root._def.typeName})`,
+    );
+  }
+  assertObjectStrictAndNoUserId(toolName, root, 'input');
+}
+
+/**
  * Register a tool. Throws if a tool with the same name is already registered,
- * if the input schema is not a `.strict()` ZodObject, or if the shape includes
- * a userId/user_id key. Production tools register at module load; tests
- * register a dummy then clear.
+ * if the input schema is not a `.strict()` ZodObject (including nested
+ * objects), or if any object shape includes a userId/user_id key.
  */
 export function registerTool<I extends z.ZodTypeAny>(
   tool: ToolDefinition<I>,
@@ -171,7 +212,8 @@ export async function runTool(
         code: 'INVALID_INPUT',
         message: parsed.error.issues
           .map((issue) => {
-            const path = issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
+            const path =
+              issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
             return `${path}${issue.message}`;
           })
           .join('; '),

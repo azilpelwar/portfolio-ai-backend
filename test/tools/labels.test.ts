@@ -19,6 +19,8 @@ describe('tool labels (page 3 verbatim)', () => {
       propose_save_memory: 'Preparing a change for you to confirm',
       propose_forget_memory: 'Preparing a change for you to confirm',
       render_chart: 'Drawing a chart',
+      search_transactions: 'Searching transactions',
+      search_knowledge: 'Searching the help library',
     });
   });
 
