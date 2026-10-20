@@ -48,7 +48,8 @@ Spreadsheet parsing uses `exceljs` — needed to read TMX’s `.xlsx` listed-iss
 
 ## Commands
 
-From repo root:
+From **repo root** — script `classify:fetch` is defined in the root `package.json`
+(not in `jobs/market-data/package.json`, which only has `build` / `test` / `typecheck`):
 
 ```bash
 yarn classify:fetch -- --dry-run
@@ -59,7 +60,7 @@ yarn classify:fetch -- --source tmx --file /path/to/listed-issuers.xlsx
 yarn classify:fetch -- --source tmx_etp --file /path/to/listed-issuers.xlsx
 ```
 
-From `jobs/market-data` after `npm run build`:
+From `jobs/market-data` after `npm run build` (equivalent CLI):
 
 ```bash
 node dist/index.js fetch-sources --dry-run
