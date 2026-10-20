@@ -6,7 +6,9 @@ import {
   buildSnapshotIndexes,
   decideAssetType,
   indiaIsinAssetType,
+  isDowngrade,
   nameTypeSuggestion,
+  type AssetTypeDecision,
   type SecurityForClassify,
 } from '../src/sectors/asset-type.js';
 import { parseArgs } from '../src/cli.js';
@@ -90,7 +92,17 @@ function security(partial: Partial<SecurityForClassify> & Pick<SecurityForClassi
     sector_override: null,
     industry: null,
     country: null,
+    classification_source: null,
     classified_at: null,
+    ...partial,
+  };
+}
+
+function decision(partial: Partial<AssetTypeDecision> & Pick<AssetTypeDecision, 'assetType' | 'rule'>): AssetTypeDecision {
+  return {
+    sector: null,
+    industry: null,
+    country: null,
     ...partial,
   };
 }
@@ -261,6 +273,23 @@ describe('asset-type rules 1–6', () => {
     expect(d.sector).toBe('Unclassified');
   });
 
+  it('rule 3 INE without snapshot ISIN hit is still EQUITY (Unclassified sector)', () => {
+    const d = decideAssetType(
+      security({
+        id: 81,
+        market: 'IN',
+        symbol: 'NOTONSE',
+        isin: 'INEORPH01017',
+        classified_at: null,
+      }),
+      emptyIndexes,
+      () => null,
+    );
+    expect(d.rule).toBe('rule:3:isin_india');
+    expect(d.assetType).toBe('EQUITY');
+    expect(d.sector).toBe('Unclassified');
+  });
+
   it('name heuristics never assign a type (suggestions only)', () => {
     expect(nameTypeSuggestion('Foo ETF Bar')).toBe('ETF');
     expect(nameTypeSuggestion('NIFTYBEES')).toBe('BEES');
@@ -271,6 +300,155 @@ describe('asset-type rules 1–6', () => {
     );
     expect(d.assetType).toBe('OTHER');
     expect(d.rule).toBe('rule:6:other');
+  });
+});
+
+describe('isDowngrade', () => {
+  it('never-classified rows are never a downgrade', () => {
+    expect(
+      isDowngrade(
+        security({ id: 1, market: 'US', symbol: 'X', classified_at: null, asset_type: null }),
+        decision({ assetType: 'OTHER', rule: 'rule:6:other', sector: 'Unclassified' }),
+      ),
+    ).toBe(false);
+  });
+
+  it('never keeps a row stored as rule:6:other', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 2,
+          market: 'US',
+          symbol: 'Y',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'OTHER',
+          sector: 'Unclassified',
+          classification_source: 'rule:6:other',
+        }),
+        decision({ assetType: 'ETF', rule: 'rule:5:etf_list:nasdaq_etf' }),
+      ),
+    ).toBe(false);
+  });
+
+  it('(a) OTHER wiping a known non-OTHER asset_type is a downgrade', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 3,
+          market: 'US',
+          symbol: 'Z',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:4:stock_list:nasdaq',
+        }),
+        decision({ assetType: 'OTHER', rule: 'rule:6:other', sector: 'Unclassified' }),
+      ),
+    ).toBe(true);
+  });
+
+  it('(b) losing a real sector to Unclassified on EQUITY is a downgrade', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 4,
+          market: 'IN',
+          symbol: 'INE1',
+          isin: 'INEAAAA01017',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:3:isin_india',
+        }),
+        decision({
+          assetType: 'EQUITY',
+          rule: 'rule:3:isin_india',
+          sector: 'Unclassified',
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('ETF/FUND reclassification is not a downgrade', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 5,
+          market: 'US',
+          symbol: 'SPY',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:4:stock_list:nasdaq',
+        }),
+        decision({ assetType: 'ETF', rule: 'rule:5:etf_list:nasdaq_etf', sector: null }),
+      ),
+    ).toBe(false);
+  });
+
+  it('upgrading Unclassified sector to a real sector is not a downgrade', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 6,
+          market: 'IN',
+          symbol: 'INE2',
+          isin: 'INEBBBB01017',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Unclassified',
+          classification_source: 'rule:3:isin_india',
+        }),
+        decision({
+          assetType: 'EQUITY',
+          rule: 'rule:3:isin_india',
+          sector: 'Information Technology',
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('rule 1 asset_type_override is never a downgrade (even with null sector)', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 7,
+          market: 'US',
+          symbol: 'ATO',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:4:stock_list:nasdaq',
+          asset_type_override: 'EQUITY',
+        }),
+        decision({
+          assetType: 'EQUITY',
+          rule: 'rule:1:asset_type_override',
+          sector: null,
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('rule 2 broker is never a downgrade (even with null sector)', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 8,
+          market: 'US',
+          symbol: 'BRK',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:4:stock_list:nasdaq',
+        }),
+        decision({
+          assetType: 'ETF',
+          rule: 'rule:2:broker',
+          sector: null,
+        }),
+      ),
+    ).toBe(false);
   });
 });
 

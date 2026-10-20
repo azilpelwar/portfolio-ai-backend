@@ -6,6 +6,8 @@ import { applySectorClassification } from '../securities.js';
 import {
   buildSnapshotIndexes,
   decideAssetType,
+  isDowngrade,
+  isInStockSnapshot,
   nameTypeSuggestion,
   type SecurityForClassify,
 } from './asset-type.js';
@@ -142,7 +144,13 @@ function emptySourceStats(
  * UPDATE (sector / classification_source / classified_at unchanged). Never
  * falls those rows to OTHER. Other sources still run.
  *
- * Dry-run: report to stdout/logs only — no securities writes and no job_runs row.
+ * When the stock source is ok: always run rules 1–6. If the row is already
+ * classified and `isDowngrade` says the new decision would wipe a real
+ * asset_type/sector, keep the stored row byte-identical and report skipped.
+ * Reason is `not in snapshot` only when the security is absent from that
+ * source's stock list; otherwise `would downgrade` (optionally with detail).
+ * Upgrades, rule 1/2 overrides, and ETF/FUND reclassifications still apply.
+ * Dry-run makes the same keep-or-write decision (no DB writes).
  */
 export async function runSectorClassify(
   pool: DbPool,
@@ -234,13 +242,13 @@ export async function runSectorClassify(
       options.mode === 'unclassified'
         ? `SELECT id, market, symbol, exchange, isin, name,
                   asset_type, asset_type_override, sector, sector_override,
-                  industry, country, classified_at
+                  industry, country, classification_source, classified_at
            FROM securities
            WHERE classified_at IS NULL
            ORDER BY id`
         : `SELECT id, market, symbol, exchange, isin, name,
                   asset_type, asset_type_override, sector, sector_override,
-                  industry, country, classified_at
+                  industry, country, classification_source, classified_at
            FROM securities
            ORDER BY id`,
     );
@@ -283,6 +291,34 @@ export async function runSectorClassify(
       const decision = decideAssetType(security, indexes, (src, raw) =>
         mapSector(sectorMap, src, raw),
       );
+
+      // Never downgrade an already-classified row; upgrades / ETF/FUND still apply.
+      if (isDowngrade(security, decision)) {
+        const inSnapshot = isInStockSnapshot(security, indexes, stockSource);
+        const reason = inSnapshot
+          ? decision.sector === 'Unclassified' || decision.sector == null
+            ? 'would downgrade (unmapped label)'
+            : 'would downgrade'
+          : 'not in snapshot';
+        report.skipped.push({
+          id: security.id,
+          market: security.market,
+          symbol: security.symbol,
+          source: stockSource,
+          reason,
+        });
+        sourceStats.skipped += 1;
+        log('info', {
+          event: 'sector_classify_security_skipped',
+          securityId: security.id,
+          market: security.market,
+          symbol: security.symbol,
+          source: stockSource,
+          reason,
+        });
+        continue;
+      }
+
       report.byRule[decision.rule] = (report.byRule[decision.rule] ?? 0) + 1;
       sourceStats.matched += 1;
       sourceStats.byRule[decision.rule] = (sourceStats.byRule[decision.rule] ?? 0) + 1;
