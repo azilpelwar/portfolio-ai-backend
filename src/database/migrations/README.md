@@ -36,6 +36,7 @@ That script refuses unless **all** of: `CI=true`, `DB_HOST` in
 
 1. Executes `src/database/schema.sql` as the base schema (disposable container only).
 2. Parses the table between the `migration-apply-order` markers above.
-3. Applies each listed `.sql` file in row order via `pg`.
-4. Applies every listed migration a **second** time; any error on the second pass
-   fails the job (proves migrations are re-runnable).
+3. Applies each listed `.sql` file in row order via `pg` (pass 1, including 001).
+4. Re-applies every file **after** `market_data_migration.sql` (pass 2). 001 is
+   already applied on the live DB and is not modified for idempotency; pass 2
+   proves 002+ re-run cleanly. Any error on pass 2 fails the job.
