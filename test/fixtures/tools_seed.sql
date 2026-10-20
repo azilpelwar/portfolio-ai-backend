@@ -16,11 +16,13 @@
 -- -----------------------------------------------------------------------------
 INSERT INTO users (user_id, first_name, last_name, email) VALUES
   ('user_tools_a', 'Tools', 'Alpha', 'tools-a@example.test'),
-  ('user_tools_b', 'Tools', 'Beta',  'tools-b@example.test');
+  ('user_tools_b', 'Tools', 'Beta',  'tools-b@example.test'),
+  ('user_tools_cap', 'Tools', 'Cap',  'tools-cap@example.test');
 
 INSERT INTO portfolios (user_id, name, description) VALUES
   ('user_tools_a', 'A Portfolio', 'Tool harness user A'),
-  ('user_tools_b', 'B Portfolio', 'Tool harness user B');
+  ('user_tools_b', 'B Portfolio', 'Tool harness user B'),
+  ('user_tools_cap', 'Cap Portfolio', '51-holding truncation fixture');
 
 INSERT INTO conversations (user_id, title) VALUES
   ('user_tools_a', 'Harness A'),
@@ -239,6 +241,59 @@ SELECT
 FROM portfolios p
 JOIN securities s ON s.market = 'US' AND s.symbol = 'BONLY'
 WHERE p.user_id = 'user_tools_b';
+
+-- Cap user: 51 cheap lots (distinct broker_source) so default limit truncates.
+INSERT INTO holdings (
+  user_id, portfolio_id, symbol, company_name, shares, average_price, current_price,
+  currency, broker_source, security_id, total_invested, current_value
+)
+SELECT
+  'user_tools_cap',
+  p.id,
+  'TAAPL',
+  'Tools Apple Stand-in',
+  1::numeric,
+  1.00::numeric,
+  1.00::numeric,
+  'USD',
+  'cap_' || lpad(gs::text, 2, '0'),
+  s.id,
+  1.00,
+  1.00
+FROM portfolios p
+JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
+CROSS JOIN generate_series(1, 51) AS gs
+WHERE p.user_id = 'user_tools_cap';
+
+-- Account-filter fixtures for A: broker_account_id on TAAPL; Plaid on TVTI.
+UPDATE holdings
+   SET broker_account_id = 'brk_tools_a'
+ WHERE user_id = 'user_tools_a'
+   AND symbol = 'TAAPL'
+   AND shares > 0;
+
+INSERT INTO plaid_items (
+  user_id, plaid_item_id, institution_name, access_token, status
+) VALUES (
+  'user_tools_a', 'item_tools_a', 'Harness Broker A', 'access-tools-a', 'active'
+);
+
+INSERT INTO plaid_accounts (
+  plaid_item_id, plaid_account_id, account_name, account_type, mask, currency
+)
+SELECT id, 'plaid_acc_tools_a', 'Harness Plaid A', 'brokerage', '1234', 'USD'
+  FROM plaid_items
+ WHERE plaid_item_id = 'item_tools_a';
+
+UPDATE holdings h
+   SET plaid_account_id = pa.id,
+       broker_source = 'plaid',
+       account_name = pa.account_name,
+       institution_name = 'Harness Broker A'
+  FROM plaid_accounts pa
+ WHERE pa.plaid_account_id = 'plaid_acc_tools_a'
+   AND h.user_id = 'user_tools_a'
+   AND h.symbol = 'TVTI';
 
 -- -----------------------------------------------------------------------------
 -- Bank account + ~20 transactions for user A; a few for B
