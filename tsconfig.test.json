@@ -9,5 +9,10 @@
     "declarationMap": false,
     "sourceMap": false
   },
-  "include": ["src/agent/**/*.ts", "test/agent/**/*.ts"]
+  "include": [
+    "src/agent/**/*.ts",
+    "test/agent/**/*.ts",
+    "test/tools/**/*.ts",
+    "test/types/**/*.d.ts"
+  ]
 }
