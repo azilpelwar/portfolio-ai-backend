@@ -54,6 +54,20 @@ provider:
             - logs:CreateLogStream
             - logs:PutLogEvents
           Resource: '*'
+        - Effect: Allow
+          Action:
+            - cloudwatch:PutMetricData
+          Resource: '*'
+          Condition:
+            StringEquals:
+              cloudwatch:namespace: CapitalPulse/Chat
+        - Effect: Allow
+          Action:
+            - ssm:GetParameter
+            - ssm:GetParameters
+            - ssm:GetParametersByPath
+          Resource:
+            - arn:aws:ssm:${self:provider.region}:*:parameter/capitalpulse/dev/*
 
 functions:
   # Clerk JWT Authorizer
@@ -430,10 +444,10 @@ functions:
       GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
       FRONTEND_URL: ${env:FRONTEND_URL, 'http://localhost:3000'}
 
-  # M0 hello-world streaming chat (TypeScript → dist/)
+  # Streaming chat agent (TypeScript → dist/). 120s so a 90s turn can finish.
   chat:
     handler: dist/handlers/chat.handler
-    timeout: 30
+    timeout: 120
     events:
       - http:
           path: /chat
@@ -451,6 +465,29 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: chat
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
+
+  # Confirm or cancel a pending watchlist change. No model call.
+  chatConfirm:
+    handler: dist/handlers/confirm.handler
+    timeout: 30
+    events:
+      - http:
+          path: /chat/confirm
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: chat-confirm
 
   # M2 chart builder (TypeScript → dist/) — same SQL as render_chart; no Bedrock
   chart:
@@ -558,6 +595,7 @@ resources:
           IntegrationHttpMethod: POST
           Type: AWS_PROXY
           ResponseTransferMode: STREAM
+          TimeoutInMillis: 120000
           Uri:
             Fn::Join:
               - ''
@@ -580,6 +618,60 @@ resources:
         ResponseParameters:
           gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
           gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    ChatAlertsTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: capitalpulse-chat-alerts-${self:provider.stage}
+        Subscription:
+          - Protocol: email
+            Endpoint: ankur.zilpelwar@gmail.com
+    ChatCostUsdAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: capitalpulse-chat-cost-usd-${self:provider.stage}
+        AlarmDescription: ChatCostUSD sum greater than $2 in one hour
+        Namespace: CapitalPulse/Chat
+        MetricName: ChatCostUSD
+        Statistic: Sum
+        Period: 3600
+        EvaluationPeriods: 1
+        Threshold: 2
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: ChatAlertsTopic
+    ChatUsageLimitHitsAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: capitalpulse-chat-usage-limit-hits-${self:provider.stage}
+        AlarmDescription: UsageLimitHits greater than 10 in one hour
+        Namespace: CapitalPulse/Chat
+        MetricName: UsageLimitHits
+        Statistic: Sum
+        Period: 3600
+        EvaluationPeriods: 1
+        Threshold: 10
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: ChatAlertsTopic
+    ChatBedrockInvocationsAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: capitalpulse-chat-bedrock-invocations-${self:provider.stage}
+        AlarmDescription: Bedrock Invocations sum greater than 200 in one hour
+        EvaluationPeriods: 1
+        DatapointsToAlarm: 1
+        Threshold: 200
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        ThresholdMetricId: invocations
+        Metrics:
+          - Id: invocations
+            Expression: SUM(SEARCH('{AWS/Bedrock,ModelId} MetricName="Invocations"', 'Sum', 3600))
+            ReturnData: true
+        AlarmActions:
+          - Ref: ChatAlertsTopic
     GatewayResponseDefault5XX:
       Type: AWS::ApiGateway::GatewayResponse
       Properties:

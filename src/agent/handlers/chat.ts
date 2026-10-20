@@ -1,20 +1,24 @@
+/**
+ * POST /chat — ConverseStream agent loop behind the Clerk authorizer.
+ * Pre-stream failures are JSON. Success is application/x-ndjson.
+ */
 import type { APIGatewayProxyEvent, Context } from 'aws-lambda';
 import type { Writable } from 'node:stream';
-import { ChatRequestSchema, type ApiError, type StreamEvent } from '../contract.js';
-import { delay, writeNdjsonLine } from '../ndjson.js';
+import {
+  ChatRequestSchema,
+  type ApiError,
+  type DisplayCurrency,
+} from '../contract.js';
+import { getAgentPool } from '../db.js';
+import { getBedrockClient } from '../loop/bedrock.js';
+import { getMetricsClient } from '../loop/metrics.js';
+import { resolveTiming, runChatTurn } from '../loop/turn.js';
+import '../tools/index.js';
 import { getAuthorizerUserId } from './auth.js';
 
 export { getAuthorizerUserId } from './auth.js';
 
-const HELLO_DELTAS = [
-  'Hello',
-  ' from',
-  ' CapitalPulse',
-  ' chat',
-  ' (M0).',
-] as const;
-
-export const DELTA_INTERVAL_MS = 300;
+const DEFAULT_CURRENCY: DisplayCurrency = 'CAD';
 
 function parseJsonBody(body: string | null): unknown {
   if (body == null || body === '') {
@@ -47,13 +51,8 @@ function writeJsonError(
   httpStream.end();
 }
 
-function writeStreamEvent(stream: Writable, event: StreamEvent): void {
-  writeNdjsonLine(stream, event);
-}
-
 /**
- * M0 hello-world streaming chat: 5 text_delta events 300ms apart, then done.
- * Exported for unit tests (call with a fake Writable).
+ * Streaming chat turn. Exported for unit tests (call with a fake Writable).
  */
 export async function handleChatStream(
   event: APIGatewayProxyEvent,
@@ -63,7 +62,6 @@ export async function handleChatStream(
   const requestId = requestIdFrom(event, context);
 
   const userId = getAuthorizerUserId(event);
-  // userId is required for auth'd routes; never log or include in the body.
   if (!userId) {
     writeJsonError(responseStream, 401, {
       error: { code: 'UNAUTHORIZED', message: 'Missing authenticated user' },
@@ -71,9 +69,6 @@ export async function handleChatStream(
     });
     return;
   }
-
-  // Touch userId only to satisfy "comes from authorizer" without logging/echoing.
-  void userId;
 
   const rawBody = parseJsonBody(event.body);
   if (rawBody === null) {
@@ -96,37 +91,34 @@ export async function handleChatStream(
     return;
   }
 
-  // Validated for contract compliance; M0 streams a fixed hello-world payload.
-  void parsed.data;
-
-  const httpStream = awslambda.HttpResponseStream.from(responseStream, {
-    statusCode: 200,
-    headers: {
-      'Content-Type': 'application/x-ndjson',
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-cache',
+  await runChatTurn({
+    responseStream,
+    requestId,
+    userId,
+    message: parsed.data.message,
+    ...(parsed.data.conversationId
+      ? { conversationId: parsed.data.conversationId }
+      : {}),
+    displayCurrency: parsed.data.displayCurrency ?? DEFAULT_CURRENCY,
+    deps: {
+      db: getAgentPool(),
+      bedrock: getBedrockClient(),
+      metrics: getMetricsClient(),
+      ...resolveTiming(),
+    },
+    openStream: (stream) =>
+      awslambda.HttpResponseStream.from(stream, {
+        statusCode: 200,
+        headers: {
+          'Content-Type': 'application/x-ndjson',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-cache',
+        },
+      }),
+    writeJsonError: (status, body) => {
+      writeJsonError(responseStream, status, body);
     },
   });
-
-  let seq = 0;
-  for (let i = 0; i < HELLO_DELTAS.length; i += 1) {
-    writeStreamEvent(httpStream, {
-      type: 'text_delta',
-      seq: seq++,
-      text: HELLO_DELTAS[i]!,
-    });
-    if (i < HELLO_DELTAS.length - 1) {
-      await delay(DELTA_INTERVAL_MS);
-    }
-  }
-
-  writeStreamEvent(httpStream, {
-    type: 'done',
-    seq: seq++,
-    stopReason: 'end_turn',
-  });
-
-  httpStream.end();
 }
 
 export const handler = awslambda.streamifyResponse(handleChatStream);
