@@ -106,6 +106,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     return (
       1900 * usdCad +
       2200 +
+      800 * usdCad + // US TSHOP lot
       75000 * (usdCad / usdInr) +
       1250 * usdCad +
       10000 * (usdCad / usdInr) +
@@ -153,9 +154,9 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       footnotes?: string[];
     };
     expect(result.rows.map((r) => r.date)).not.toContain('2026-09-28');
-    // N4: many drops collapse into one footnote with a count/range.
-    expect(result.footnotes?.some((f) => /Dropped .*FX rate unavailable/i.test(f))).toBe(
-      true,
+    // N4: collapsed FX-drop footnote (exact string for the single-date gap).
+    expect(result.footnotes).toEqual(
+      expect.arrayContaining(['Dropped 2026-09-28: FX rate unavailable.']),
     );
   });
 

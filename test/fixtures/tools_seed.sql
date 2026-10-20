@@ -198,6 +198,9 @@ CROSS JOIN (
   VALUES
     ('TAAPL',   'Tools Apple Stand-in',   10::numeric, 150.00::numeric, 190.00::numeric, 'USD', 'manual', 'US', 'TAAPL'),
     ('TSHOP',   'Tools Shop Inc. (CA)',   20::numeric,  90.00::numeric, 110.00::numeric, 'CAD', 'manual', 'CA', 'TSHOP'),
+    -- Dual-listed US lot (same bare symbol) so holdings_bar labels TSHOP.TO / TSHOP.NYSE.
+    -- Distinct broker_source: idx_holdings_unique_manual is (user_id, symbol, broker_source).
+    ('TSHOP',   'Tools Shop Inc. (US)',   10::numeric,  70.00::numeric,  80.00::numeric, 'USD', 'manual_us', 'US', 'TSHOP'),
     ('TINFY',   'Tools Infy Stand-in',    50::numeric,1200.00::numeric,1500.00::numeric, 'INR', 'manual', 'IN', 'TINFY'),
     ('TVTI',    'Tools Vanguard ETF',      5::numeric, 240.00::numeric, 250.00::numeric, 'USD', 'manual', 'US', 'TVTI'),
     ('TINEUNC', 'Unclassified India Co', 100::numeric,  80.00::numeric, 100.00::numeric, 'INR', 'manual', 'IN', 'TINEUNC'),

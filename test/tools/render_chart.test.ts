@@ -4,6 +4,7 @@
 import { ChartPayloadSchema } from '../../src/agent/contract';
 import { clearTools, runTool } from '../../src/agent/tools/registry';
 import { registerChartTools } from '../../src/agent/tools/registerChartTools';
+import { registerReadTools } from '../../src/agent/tools/registerReadTools';
 import { renderChartTool } from '../../src/agent/tools/render_chart';
 import { buildChart } from '../../src/agent/charts/buildChart';
 import { collapsePieSlices } from '../../src/agent/charts/pie';
@@ -13,6 +14,7 @@ import {
   expectAsOf,
   expectInvalidInput,
   expectNoOtherUser,
+  getToolsClient,
   seedToolsDb,
   shouldRunToolsDb,
   TOOLS_AS_OF,
@@ -31,13 +33,69 @@ type RenderResult = {
   asOf: string;
   pointCount: number;
   chart: unknown;
-  error?: { code: string; options?: unknown[] };
+  error?: { code: string; message?: string; options?: unknown[] };
 };
+
+/** Expected holdings_bar series after dual TSHOP seed (rounded 2dp). */
+const HOLDINGS_BAR_EXPECTED = {
+  CAD: [
+    { x: 'TAAPL', y: 2584 },
+    { x: 'TSHOP.TO', y: 2200 },
+    { x: 'TVTI', y: 1700 },
+    { x: 'TINFY', y: 1221.56 },
+    { x: 'TSHOP.NYSE', y: 1088 },
+    { x: 'TFLAT', y: 680 },
+    { x: 'TINEUNC', y: 162.87 },
+    { x: 'TORPHAN', y: 48.96 },
+  ],
+  USD: [
+    { x: 'TAAPL', y: 1900 },
+    { x: 'TSHOP.TO', y: 1617.65 },
+    { x: 'TVTI', y: 1250 },
+    { x: 'TINFY', y: 898.2 },
+    { x: 'TSHOP.NYSE', y: 800 },
+    { x: 'TFLAT', y: 500 },
+    { x: 'TINEUNC', y: 119.76 },
+    { x: 'TORPHAN', y: 36 },
+  ],
+  INR: [
+    { x: 'TAAPL', y: 158650 },
+    { x: 'TSHOP.TO', y: 135073.53 },
+    { x: 'TVTI', y: 104375 },
+    { x: 'TINFY', y: 75000 },
+    { x: 'TSHOP.NYSE', y: 66800 },
+    { x: 'TFLAT', y: 41750 },
+    { x: 'TINEUNC', y: 10000 },
+    { x: 'TORPHAN', y: 3006 },
+  ],
+} as const;
+
+const ALLOCATION_SECTOR_EXPECTED = {
+  CAD: {
+    'Information Technology': 7093.56,
+    'ETF / Fund': 1700,
+    Industrials: 680,
+    Unclassified: 211.83,
+  },
+  USD: {
+    'Information Technology': 5215.85,
+    'ETF / Fund': 1250,
+    Industrials: 500,
+    Unclassified: 155.76,
+  },
+  INR: {
+    'Information Technology': 435523.53,
+    'ETF / Fund': 104375,
+    Industrials: 41750,
+    Unclassified: 13006,
+  },
+} as const;
 
 (shouldRunToolsDb ? describe : describe.skip)('render_chart', () => {
   beforeAll(async () => {
     await seedToolsDb();
     clearTools();
+    registerReadTools();
     registerChartTools();
   });
 
@@ -63,7 +121,6 @@ type RenderResult = {
     expectAsOf(result);
     expect(result.kind).toBe('net_worth');
     expect(result.pointCount).toBeGreaterThan(0);
-    // Model-facing result has no series at top level.
     expect(result).not.toHaveProperty('series');
 
     const chart = ChartPayloadSchema.parse(result.chart);
@@ -75,6 +132,23 @@ type RenderResult = {
     expect(chart.series.CAD!.length).toBeGreaterThan(0);
     expect(chart.asOf).toBe(TOOLS_AS_OF);
     expectNoOtherUser(result, 'B', { scope: 'all' });
+  });
+
+  it('net_worth series matches get_net_worth_history per currency [B2]', async () => {
+    const result = await render({ kind: 'net_worth', range: '1M' });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    for (const currency of ['CAD', 'USD', 'INR'] as const) {
+      const hist = (await runTool(
+        'get_net_worth_history',
+        { range: '1M', currency },
+        ctxFor('A', currency),
+      )) as { rows: Array<{ date: string; value: number }> };
+      // History tool downsamples; compare the last (as-of) point.
+      const lastHist = hist.rows[hist.rows.length - 1]!;
+      const lastChart = chart.series[currency]![chart.series[currency]!.length - 1]!;
+      expect(lastChart.x).toBe(lastHist.date);
+      expect(lastChart.y).toBeCloseTo(lastHist.value, 2);
+    }
   });
 
   it('holding_price is one-key native series [test]', async () => {
@@ -102,7 +176,6 @@ type RenderResult = {
     expect(Object.keys(chart.series).sort()).toEqual(['CAD', 'INR', 'USD']);
     const lastUsd = chart.series.USD![chart.series.USD!.length - 1]!;
     const lastCad = chart.series.CAD![chart.series.CAD!.length - 1]!;
-    // 10 shares × 190 × 1.36 = 2584
     expect(lastUsd.y).toBeCloseTo(1900, 2);
     expect(lastCad.y).toBeCloseTo(2584, 2);
   });
@@ -118,7 +191,7 @@ type RenderResult = {
     expect(collapsePieSlices(slices.slice(0, 5))).toHaveLength(5);
   });
 
-  it('allocation by sector uses effective_sector and scopes users [test]', async () => {
+  it('allocation by sector exact FX values + Unclassified = TINEUNC+TORPHAN [B2]', async () => {
     const result = await render({
       kind: 'allocation',
       groupBy: 'sector',
@@ -127,23 +200,123 @@ type RenderResult = {
     expect(chart.type).toBe('pie');
     expect(chart.range).toBeNull();
     expect(chart.rangeOptions).toEqual([]);
-    expect(chart.series.CAD!.map((p) => p.x)).toEqual(
-      expect.arrayContaining(['ETF / Fund', 'Unclassified']),
+    for (const currency of ['CAD', 'USD', 'INR'] as const) {
+      const byKey = Object.fromEntries(
+        chart.series[currency]!.map((p) => [p.x, p.y]),
+      );
+      const expected = ALLOCATION_SECTOR_EXPECTED[currency];
+      for (const [key, value] of Object.entries(expected)) {
+        expect(byKey[key]).toBeCloseTo(value, 2);
+      }
+    }
+    // Unclassified = TINEUNC + TORPHAN proves null security_id path.
+    expect(chart.series.CAD!.find((p) => p.x === 'Unclassified')!.y).toBeCloseTo(
+      162.87 + 48.96,
+      2,
     );
+    expect(chart.footnotes).toContain(
+      'Excluded 1 holding with no price yet: TNOPRICE',
+    );
+    expect(chart.series.CAD!.map((p) => p.x)).not.toContain(TOOLS_SYMBOL.NOPRICE);
     expectNoOtherUser(result, 'B', { scope: 'all' });
   });
 
-  it('holdings_bar ranks top holdings by value [test]', async () => {
+  it("allocation by account_type keeps Manual label [Lead]", async () => {
+    const result = await render({
+      kind: 'allocation',
+      groupBy: 'account_type',
+    });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    expect(chart.series.CAD!.map((p) => p.x)).toEqual(
+      expect.arrayContaining(['Manual']),
+    );
+  });
+
+  it('holdings_bar exact series + dual-listed TSHOP labels [B2/Lead]', async () => {
     const result = await render({ kind: 'holdings_bar' });
     const chart = ChartPayloadSchema.parse(result.chart);
     expect(chart.type).toBe('bar');
     expect(chart.range).toBeNull();
-    expect(chart.series.CAD!.length).toBeGreaterThan(0);
-    expect(chart.series.CAD!.length).toBeLessThanOrEqual(10);
-    // Highest CAD value is TAAPL (2584).
-    expect(chart.series.CAD![0]!.x).toBe(TOOLS_SYMBOL.AAPL);
-    expect(chart.series.CAD![0]!.y).toBeCloseTo(2584, 2);
+    expect(chart.rangeOptions).toEqual([]);
+    expect(chart.defaultCurrency).toBe('CAD');
+    for (const currency of ['CAD', 'USD', 'INR'] as const) {
+      expect(chart.series[currency]).toEqual(
+        HOLDINGS_BAR_EXPECTED[currency].map((p) => ({ ...p })),
+      );
+    }
+    expect(chart.series.CAD!.map((p) => p.x)).toEqual(
+      expect.arrayContaining(['TSHOP.TO', 'TSHOP.NYSE']),
+    );
+    expect(chart.footnotes).toContain(
+      'Excluded 1 holding with no price yet: TNOPRICE',
+    );
+    expect(chart.series.CAD!.map((p) => p.x)).not.toContain(TOOLS_SYMBOL.NOPRICE);
     expectNoOtherUser(result, 'B', { scope: 'all' });
+  });
+
+  it('holdings_bar top 10 with symbol ASC tie-break [B4]', async () => {
+    const client = getToolsClient();
+    const padSymbols = ['TPAD01', 'TPAD02', 'TPAD03', 'TPAD04', 'TPAD05'];
+    try {
+      for (const symbol of padSymbols) {
+        await client.query(
+          `INSERT INTO securities (
+             market, symbol, exchange, currency, name, sector, asset_type, country, classified_at
+           ) VALUES (
+             'US', $1, 'NYSE', 'USD', $1, 'Materials', 'EQUITY', 'US', '2026-10-01T00:00:00Z'
+           )
+           ON CONFLICT DO NOTHING`,
+          [symbol],
+        );
+        await client.query(
+          `INSERT INTO security_prices (security_id, price_date, close, prev_close, source)
+           SELECT id, DATE '2026-10-15', 1.00, 1.00, 'tools_seed'
+             FROM securities WHERE market = 'US' AND symbol = $1
+           ON CONFLICT DO NOTHING`,
+          [symbol],
+        );
+        await client.query(
+          `INSERT INTO holdings (
+             user_id, portfolio_id, symbol, company_name, shares, average_price,
+             current_price, currency, broker_source, security_id, total_invested, current_value
+           )
+           SELECT 'user_tools_a', p.id, $1, $1, 1, 1, 1, 'USD', $2, s.id, 1, 1
+             FROM portfolios p
+             JOIN securities s ON s.market = 'US' AND s.symbol = $1
+            WHERE p.user_id = 'user_tools_a'`,
+          [symbol, `pad_${symbol}`],
+        );
+      }
+
+      const result = await render({ kind: 'holdings_bar' });
+      const chart = ChartPayloadSchema.parse(result.chart);
+      expect(chart.series.CAD).toHaveLength(10);
+      // Top of list unchanged; pads fill the bottom of the top-10.
+      expect(chart.series.CAD!.slice(0, 8).map((p) => p.x)).toEqual(
+        HOLDINGS_BAR_EXPECTED.CAD.map((p) => p.x),
+      );
+      const padLabels = chart.series.CAD!.slice(8).map((p) => p.x);
+      expect(padLabels).toHaveLength(2);
+      // Tie-break: equal $1.36 CAD → symbol ASC among remaining pads.
+      expect(padLabels[0]! < padLabels[1]!).toBe(true);
+      for (let i = 1; i < chart.series.CAD!.length; i++) {
+        const prev = chart.series.CAD![i - 1]!;
+        const cur = chart.series.CAD![i]!;
+        expect(
+          prev.y > cur.y || (prev.y === cur.y && prev.x <= cur.x),
+        ).toBe(true);
+      }
+    } finally {
+      await client.query(
+        `DELETE FROM holdings WHERE user_id = 'user_tools_a' AND symbol LIKE 'TPAD%'`,
+      );
+      await client.query(
+        `DELETE FROM security_prices WHERE security_id IN (
+           SELECT id FROM securities WHERE symbol LIKE 'TPAD%'
+         )`,
+      );
+      await client.query(`DELETE FROM securities WHERE symbol LIKE 'TPAD%'`);
+    }
   });
 
   it('fx_rate uses BASE/QUOTE symbol with quote-key series [test]', async () => {
@@ -160,6 +333,95 @@ type RenderResult = {
     expect(chart.valueFormat).toBe('currency');
     const onAsOf = chart.series.INR!.find((p) => p.x === TOOLS_AS_OF);
     expect(onAsOf?.y).toBeCloseTo(83.5, 8);
+  });
+
+  it('fx_rate inverse / cross / normalize / malformed / FX-gap footnote [B3]', async () => {
+    const inverse = await render({
+      kind: 'fx_rate',
+      symbol: 'INR/USD',
+      range: '1W',
+    });
+    const invChart = ChartPayloadSchema.parse(inverse.chart);
+    const invPoint = invChart.series.USD!.find((p) => p.x === '2026-10-14');
+    expect(invPoint?.y).toBeCloseTo(1 / 83.4, 8);
+
+    const cross = await render({
+      kind: 'fx_rate',
+      symbol: 'CAD/INR',
+      range: '1W',
+    });
+    const crossChart = ChartPayloadSchema.parse(cross.chart);
+    const crossPoint = crossChart.series.INR!.find((p) => p.x === '2026-10-14');
+    expect(crossPoint?.y).toBeCloseTo(83.4 / 1.358, 5);
+
+    const lower = await render({
+      kind: 'fx_rate',
+      symbol: 'usd/inr',
+      range: '1W',
+    });
+    expect(ChartPayloadSchema.parse(lower.chart).params.symbol).toBe('USD/INR');
+
+    for (const symbol of ['USDINR', 'USD/USD', 'EUR/USD', 'USD/INR/CAD']) {
+      const bad = await render({ kind: 'fx_rate', symbol, range: '1W' });
+      expect(bad.error?.code).toBe('INVALID_INPUT');
+    }
+
+    const gap = await render({
+      kind: 'fx_rate',
+      symbol: 'USD/CAD',
+      range: '1M',
+    });
+    const gapChart = ChartPayloadSchema.parse(gap.chart);
+    expect(gapChart.series.CAD!.map((p) => p.x)).not.toContain('2026-09-28');
+    expect(gapChart.footnotes).toContain(
+      'Dropped 2026-09-28: FX rate unavailable.',
+    );
+  });
+
+  it('missing-FX footnote on net_worth and holding_value [B4]', async () => {
+    const nw = await render({ kind: 'net_worth', range: '1M' });
+    const nwChart = ChartPayloadSchema.parse(nw.chart);
+    expect(nwChart.series.CAD!.map((p) => p.x)).not.toContain('2026-09-28');
+    expect(nwChart.footnotes).toContain(
+      'Dropped 2026-09-28: FX rate unavailable.',
+    );
+
+    const hv = await render({
+      kind: 'holding_value',
+      symbol: TOOLS_SYMBOL.AAPL,
+      range: '1M',
+    });
+    const hvChart = ChartPayloadSchema.parse(hv.chart);
+    expect(hvChart.series.CAD!.map((p) => p.x)).not.toContain('2026-09-28');
+    expect(hvChart.footnotes).toContain(
+      'Dropped 2026-09-28: FX rate unavailable.',
+    );
+  });
+
+  it('empty user empty series for allocation / bar / value / net_worth [B4]', async () => {
+    const emptyCtx = {
+      ...ctxFor('A'),
+      userId: 'user_tools_empty_no_holdings',
+    };
+    for (const input of [
+      { kind: 'net_worth', range: '1M' },
+      { kind: 'allocation', groupBy: 'sector' },
+      { kind: 'holdings_bar' },
+      { kind: 'holding_value', symbol: TOOLS_SYMBOL.AAPL, range: '1M' },
+    ]) {
+      const result = (await runTool(
+        'render_chart',
+        input,
+        emptyCtx,
+      )) as RenderResult;
+      const chart = ChartPayloadSchema.parse(result.chart);
+      for (const currency of ['CAD', 'USD', 'INR'] as const) {
+        if (chart.series[currency] !== undefined) {
+          expect(chart.series[currency]).toEqual([]);
+        }
+      }
+      expect(chart.footnotes.join(' ').length).toBeGreaterThan(0);
+    }
   });
 
   it('net_worth_vs_benchmark → INVALID_INPUT [test]', async () => {
@@ -180,23 +442,42 @@ type RenderResult = {
     );
   });
 
-  it('empty user → empty series + footnote [test]', async () => {
-    const result = (await runTool(
-      'render_chart',
-      { kind: 'net_worth', range: '1M' },
-      { ...ctxFor('A'), userId: 'user_tools_empty_no_holdings' },
-    )) as RenderResult;
-    const chart = ChartPayloadSchema.parse(result.chart);
-    expect(chart.series.CAD).toEqual([]);
-    expect(chart.footnotes.join(' ')).toMatch(/no net worth/i);
+  it('dual-listed holding_price TSHOP.TO / TSHOP.NYSE [B5]', async () => {
+    const ca = await render({
+      kind: 'holding_price',
+      symbol: 'TSHOP.TO',
+      range: '3M',
+    });
+    const caChart = ChartPayloadSchema.parse(ca.chart);
+    expect(caChart.params.symbol).toBe('TSHOP.TO');
+    expect(Object.keys(caChart.series)).toEqual(['CAD']);
+    expect(caChart.series.CAD!.find((p) => p.x === TOOLS_AS_OF)?.y).toBeCloseTo(
+      110,
+      2,
+    );
+
+    const us = await render({
+      kind: 'holding_price',
+      symbol: 'TSHOP.NYSE',
+      range: '3M',
+    });
+    const usChart = ChartPayloadSchema.parse(us.chart);
+    expect(usChart.params.symbol).toBe('TSHOP.NYSE');
+    expect(Object.keys(usChart.series)).toEqual(['USD']);
+    expect(usChart.series.USD!.find((p) => p.x === TOOLS_AS_OF)?.y).toBeCloseTo(
+      80,
+      2,
+    );
   });
 
-  it('B holdings_bar shows distinctive BONLY; A markers absent [test]', async () => {
+  it('B holdings_bar shows distinctive BONLY INR; A markers absent [B2]', async () => {
     const result = await render({ kind: 'holdings_bar' }, 'B');
     const chart = ChartPayloadSchema.parse(result.chart);
     expect(chart.series.USD!.map((p) => p.x)).toContain(TOOLS_SYMBOL.BONLY);
-    const b = chart.series.USD!.find((p) => p.x === TOOLS_SYMBOL.BONLY);
-    expect(b?.y).toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE, 2);
+    const bUsd = chart.series.USD!.find((p) => p.x === TOOLS_SYMBOL.BONLY);
+    expect(bUsd?.y).toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE, 2);
+    const bInr = chart.series.INR!.find((p) => p.x === TOOLS_SYMBOL.BONLY);
+    expect(bInr?.y).toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE * 83.5, 2);
     expectNoOtherUser(result, 'A', { scope: 'owned' });
   });
 
@@ -237,8 +518,6 @@ describe('collapsePieSlices unit', () => {
     const out = collapsePieSlices(nine);
     expect(out).toHaveLength(8);
     expect(out[7]!.key).toBe('Other');
-    // values 10..2 → head 10..4 (7), rest 3+2 = 5
     expect(out[7]!.value).toBe(5);
   });
 });
-
