@@ -1,0 +1,78 @@
+# Agent build log
+
+Progress for `feat/ai-agent`. Notion stays read-only. Ankur reviews once, on the final PR.
+
+## M2 close — chart tools
+
+- **Commits:** `d058c11..e547828` on `feat/agent-m2-chart-tools`, merged as `407ebf6` (`merge: close M2 chart tools (PR #40) into feat/ai-agent`).
+- **PR:** [#40](https://github.com/azilpelwar/portfolio-ai-backend/pull/40) merged.
+- **B9:** N32 now inserts the second TAAPL lot as raw symbol `TAAPL.RAW`. `GROUP BY h.symbol` would emit two bars; `GROUP BY security_id` emits one summed bar. Test: `holdings_bar sums lots that share security_id (no double count) [N32]`.
+- **Migrations:** none added in this close. Apply order unchanged (001 `market_data_migration.sql`, 002, 003, 004).
+- **Skipped:** nothing.
+
+## M3 — agent loop
+
+- **Commits:** `f57392d` `feat(m3): publish page-3 stream events and confirm types` through `00529ed` `test(m3): mocked Bedrock coverage for the agent loop and confirm`.
+- **Replaces** the M0 hello-world in `src/agent/handlers/chat.ts`. Streaming plumbing (`awslambda.streamifyResponse`, NDJSON, pre-stream JSON errors) stays.
+
+### Page 4 acceptance
+
+- [x] Tool round-trip — `runs a tool round-trip and strips chart from the model payload [test]`
+- [x] 9th tool call limited — `limits the 9th tool call with TOOL_LIMIT and still answers [test]`
+- [x] Timeout — `returns TURN_TIMEOUT and done error when the model hangs [test]`
+- [x] Model error mid-stream — `returns MODEL_ERROR when the stream fails mid-answer [test]`
+- [x] Usage cap 429 before streaming — `returns 429 before streaming when the daily cap is reached [test]`
+- [x] Kill switch 503 — `returns 503 CHAT_DISABLED when the global daily cap is reached [test]`
+- [x] Confirm idempotency — `confirm is idempotent and does not insert twice [test]`, `cancel then confirm is 409 and a repeat cancel is 200 [test]`
+- [x] Expired action — `expired pending action is 409 ACTION_EXPIRED [test]`
+- [x] Other user's action → 404 — `another user id is 404 [test]`
+
+### Page 5 `[test]` items touched by the loop
+
+- [x] Unknown tool or invalid arguments, loop continues — `continues after an unknown tool and a thrown tool [test]`
+- [x] Tool throws → generic message, `ToolErrors` metric — same test (message does not contain the thrown text)
+- [x] `max_tokens` note, no `error` event — `sends the cut-short note on max_tokens and does not emit error [test]`
+- [x] `max_tokens` mid-`toolUse` does not run the tool or emit `tool_start` — `drops a partial toolUse on max_tokens and does not run it [test]`
+- [x] ThrottlingException one retry then `MODEL_ERROR` — `retries ThrottlingException once then succeeds [test]`, `returns MODEL_ERROR when throttling persists [test]`
+- [x] Empty / whitespace / over-4000 message → 400 before streaming — `returns 400 JSON for empty message`, `whitespace-only`, `message over 4000 chars` in `test/agent/chat.test.ts`
+- [x] Other user's conversation → 404 `CONVERSATION_NOT_FOUND` — `404s another user conversation before streaming [test]`
+- [x] Client disconnect still persists the turn — `persists the turn when the client disconnects [test]`
+- [x] Confirm after 10 minutes → 409 — `expired pending action is 409 ACTION_EXPIRED [test]`
+- [x] Double-click confirm — `confirm is idempotent and does not insert twice [test]`
+- [x] Confirm with another user's id → 404 — `another user id is 404 [test]`
+- [x] Cap reached mid-turn, next turn 429 — `finishes a turn that crosses the cap, then the next turn is 429 [test]`
+- [x] Daily reset midnight UTC, monthly the 1st, `resetAt` matches the cap hit — `resetAt is the 1st when only the monthly cap is hit [test]`, `daily reset is next UTC midnight and monthly reset is the 1st [test]`
+- [x] Chart payload stripped before the model sees the tool result — loop test above, plus `drops chart before the model and keeps the full payload for the client`
+- [x] Propose does not write the watchlist — `does not write the watchlist when propose_add runs [test]`
+- [x] `content_filtered` note — `streams the refusal note on content_filtered [test]`
+
+### Migrations
+
+None. M3 uses tables from `002_chat_agent.sql`.
+
+### New dependency
+
+`@aws-sdk/client-cloudwatch@3.478.0` — `PutMetricData` for namespace `CapitalPulse/Chat`. Pinned to the same AWS SDK line as `@aws-sdk/client-bedrock-runtime`.
+
+### Env / SSM / serverless
+
+- Env `CHAT_MODEL_ID` (default `us.anthropic.claude-sonnet-4-6`). No new SSM parameters. The chat role can read `/capitalpulse/dev/*` only.
+- `chat` Lambda `timeout: 120`. `ApiGatewayMethodChatPost` integration `TimeoutInMillis: 120000` (still `ResponseTransferMode: STREAM`).
+- New function `chatConfirm` → `POST /chat/confirm`, same Clerk authorizer, timeout 30s.
+- IAM added on the shared provider role: `cloudwatch:PutMetricData` (condition `cloudwatch:namespace` = `CapitalPulse/Chat`), `ssm:GetParameter(s)` / `GetParametersByPath` on `parameter/capitalpulse/dev/*`. Bedrock `InvokeModel` and `InvokeModelWithResponseStream` were already on the role.
+- SNS topic `capitalpulse-chat-alerts-<stage>` emails `ankur.zilpelwar@gmail.com`. Alarms: `ChatCostUSD` sum > $2 / 1h, `UsageLimitHits` sum > 10 / 1h, Bedrock `Invocations` sum > 200 / 1h via a `SEARCH` expression (the metric is published per `ModelId`).
+- Queries appended in `scripts/cloudwatch-insights-queries.md` (existing Lambda queries kept).
+
+### Flagged for Ankur
+
+- `TOOL_LIMIT` is returned as a tool error so the model can answer (`end_turn`). It is not a terminal stream `error` event. Page 3 lists it among stream error codes; page 2 says the model must answer with what it has.
+- `model_context_window_exceeded` is mapped to stream `MODEL_ERROR`.
+- Model ids other than the Sonnet 4.6 and Haiku 4.5 constants are priced as Sonnet.
+- New conversations get `title` = the first 60 characters of the first user message (the M6 rule), so rows are not untitled.
+- `save_memory` / `forget_memory` on `POST /chat/confirm` return 400 `INVALID_INPUT` and do not change the row. The `user_memories` table does not exist until M8.
+- Global kill switch is checked before the per-user cap. A turn that itself costs more than $5 makes the next request `503 CHAT_DISABLED` until UTC midnight.
+- SSM read is `/capitalpulse/dev/*` only, including when the stage is later `prod`.
+
+### Questions for Ankur
+
+None for M3. Memory confirm waits for M8.
