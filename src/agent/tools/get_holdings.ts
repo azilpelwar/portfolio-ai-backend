@@ -11,6 +11,7 @@ import { convertAmountSql } from './shared/fx.js';
 import { todayUtc } from './shared/dates.js';
 import {
   FOOTNOTE_COST_BASIS_UNAVAILABLE,
+  FOOTNOTE_FX_UNAVAILABLE,
   roundDisplayOrNull,
   toIsoDate,
 } from './shared/footnotes.js';
@@ -218,6 +219,10 @@ async function handleGetHoldings(
       }
       if (row.cost_unavailable) {
         footnotes.add(FOOTNOTE_COST_BASIS_UNAVAILABLE);
+      }
+      // Price present but FX conversion null (N3).
+      if (!row.missing_price && row.value_converted == null) {
+        footnotes.add(FOOTNOTE_FX_UNAVAILABLE);
       }
       const rowAsOf = toIsoDate(row.as_of);
       if (rowAsOf && (asOf == null || rowAsOf > asOf)) {

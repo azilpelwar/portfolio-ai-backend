@@ -96,8 +96,8 @@ async function handleGetFxRates(
       };
     }
 
-    // Newest asOf among returned rows when filtered.
-    let rowAsOf = asOf;
+    // Newest asOf among *returned* rows when filtered (N2) — not the global max.
+    let rowAsOf = rows[0]!.date;
     for (const row of rows) {
       if (row.date > rowAsOf) {
         rowAsOf = row.date;

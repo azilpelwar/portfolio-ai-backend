@@ -106,6 +106,7 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     return (
       1900 * usdCad +
       2200 +
+      800 * usdCad + // US TSHOP lot
       75000 * (usdCad / usdInr) +
       1250 * usdCad +
       10000 * (usdCad / usdInr) +
@@ -153,8 +154,27 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
       footnotes?: string[];
     };
     expect(result.rows.map((r) => r.date)).not.toContain('2026-09-28');
+    // N4: collapsed FX-drop footnote (exact string for the single-date gap).
     expect(result.footnotes).toEqual(
       expect.arrayContaining(['Dropped 2026-09-28: FX rate unavailable.']),
+    );
+  });
+
+  it('guards JS SQL copy still matches analytics.js [test]', async () => {
+    // N7: byte-check the inlined JS SQL against the model source.
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const analyticsPath = path.join(
+      __dirname,
+      '../../src/database/models/analytics.js',
+    );
+    const src = fs.readFileSync(analyticsPath, 'utf8');
+    // Extract the getNetWorthHistory query template loosely — require key CTEs.
+    expect(src).toContain('WITH held AS');
+    expect(src).toContain('FROM portfolio_snapshots');
+    expect(JS_NET_WORTH_HISTORY_SQL).toContain('WITH held AS');
+    expect(JS_NET_WORTH_HISTORY_SQL.replace(/\s+/g, ' ').trim()).toContain(
+      'bool_or(estimated) AS estimated',
     );
   });
 

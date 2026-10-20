@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { clearTools, registerTool, runTool } from '../../src/agent/tools/registry';
 import { toolResult } from '../../src/agent/tools/result';
+import { todayUtc } from '../../src/agent/tools/shared/dates';
 import {
   cleanupToolsDb,
   closeToolsDb,
@@ -270,11 +271,18 @@ describe('expectNoOtherUser markers (unit)', () => {
       // 55 numbered + inj + d30 + d31 + old
       expect(tx.rows[0].n).toBe(59);
 
+      // N19: seed "today" row must match Node todayUtc() (UTC), not session CURRENT_DATE.
+      const todayRow = await client.query(
+        `SELECT transaction_date::text AS d FROM bank_transactions WHERE id = $1`,
+        ['bt_tools_a_01'],
+      );
+      expect(todayRow.rows[0].d).toBe(todayUtc());
+
       const inWindow = await client.query(
         `SELECT COUNT(*)::int AS n FROM bank_transactions
           WHERE user_id = $1
-            AND transaction_date >= CURRENT_DATE - INTERVAL '30 days'
-            AND transaction_date <= CURRENT_DATE`,
+            AND transaction_date >= (now() AT TIME ZONE 'UTC')::date - INTERVAL '30 days'
+            AND transaction_date <= (now() AT TIME ZONE 'UTC')::date`,
         [TOOLS_USER.A],
       );
       // 55 numbered + inj + boundary-in (−30); old and −31 excluded

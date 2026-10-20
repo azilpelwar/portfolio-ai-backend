@@ -1,6 +1,7 @@
 import { clearTools, runTool } from '../../src/agent/tools/registry';
 import { registerReadTools } from '../../src/agent/tools/registerReadTools';
 import { getHoldingsTool } from '../../src/agent/tools/get_holdings';
+import { FOOTNOTE_FX_UNAVAILABLE } from '../../src/agent/tools/shared/footnotes';
 import {
   closeToolsDb,
   ctxFor,
@@ -43,13 +44,14 @@ type HoldingsResult = {
   };
 };
 
-/** Fixture sort order in CAD (NULLS LAST, then symbol ASC). */
+/** Fixture sort order in CAD (NULLS LAST, then symbol ASC). Dual TSHOP lots both appear. */
 const SORT_ORDER = {
   value: [
     TOOLS_SYMBOL.AAPL,
-    TOOLS_SYMBOL.SHOP,
+    TOOLS_SYMBOL.SHOP, // CA 2200 CAD
     TOOLS_SYMBOL.VTI,
     TOOLS_SYMBOL.INFY,
+    TOOLS_SYMBOL.SHOP, // US 1088 CAD
     TOOLS_SYMBOL.FLAT,
     TOOLS_SYMBOL.INEUNC,
     TOOLS_SYMBOL.ORPHAN,
@@ -57,8 +59,9 @@ const SORT_ORDER = {
   ],
   gain: [
     TOOLS_SYMBOL.AAPL,
-    TOOLS_SYMBOL.SHOP,
+    TOOLS_SYMBOL.SHOP, // CA
     TOOLS_SYMBOL.INFY,
+    TOOLS_SYMBOL.SHOP, // US
     TOOLS_SYMBOL.VTI,
     TOOLS_SYMBOL.INEUNC,
     TOOLS_SYMBOL.ORPHAN,
@@ -69,15 +72,17 @@ const SORT_ORDER = {
     TOOLS_SYMBOL.AAPL,
     TOOLS_SYMBOL.INEUNC,
     TOOLS_SYMBOL.INFY,
-    TOOLS_SYMBOL.SHOP,
+    TOOLS_SYMBOL.SHOP, // CA ~22.2%
     TOOLS_SYMBOL.ORPHAN,
+    TOOLS_SYMBOL.SHOP, // US ~14.3%
     TOOLS_SYMBOL.VTI,
     TOOLS_SYMBOL.FLAT,
     TOOLS_SYMBOL.NOPRICE,
   ],
   dayChange: [
     TOOLS_SYMBOL.AAPL,
-    TOOLS_SYMBOL.SHOP,
+    TOOLS_SYMBOL.SHOP, // CA
+    TOOLS_SYMBOL.SHOP, // US
     TOOLS_SYMBOL.INFY,
     TOOLS_SYMBOL.VTI,
     TOOLS_SYMBOL.INEUNC,
@@ -296,5 +301,35 @@ const SORT_ORDER = {
     );
     expect(Number(count.rows[0]!.n)).toBe(51);
     expect(TOOLS_USER.A).toBe('user_tools_a');
+  });
+
+  it('footnotes FOOTNOTE_FX_UNAVAILABLE when price present but FX null [N3]', async () => {
+    const client = getToolsClient();
+    await client.query(
+      `INSERT INTO holdings (
+         user_id, portfolio_id, symbol, company_name, shares, average_price,
+         current_price, currency, broker_source, security_id, total_invested, current_value
+       )
+       SELECT 'user_tools_a', p.id, 'TAAPL', 'EUR lot', 1, 10, 10, 'EUR',
+              'manual_eur_fx', s.id, 10, 10
+         FROM portfolios p
+         JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
+        WHERE p.user_id = 'user_tools_a'`,
+    );
+    try {
+      const result = await holdings({ currency: 'CAD' });
+      expect(result.footnotes).toEqual(
+        expect.arrayContaining([FOOTNOTE_FX_UNAVAILABLE]),
+      );
+      const eur = result.rows.find(
+        (r) => r.nativeCurrency === 'EUR' && r.valueConverted == null,
+      );
+      expect(eur).toBeDefined();
+    } finally {
+      await client.query(
+        `DELETE FROM holdings
+          WHERE user_id = 'user_tools_a' AND broker_source = 'manual_eur_fx'`,
+      );
+    }
   });
 });

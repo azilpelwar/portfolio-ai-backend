@@ -452,6 +452,37 @@ functions:
     environment:
       FUNCTION_NAME: chat
 
+  # M2 chart builder (TypeScript → dist/) — same SQL as render_chart; no Bedrock
+  chart:
+    handler: dist/handlers/chart.handler
+    timeout: 30
+    events:
+      - http:
+          path: /chart
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /chart
+          method: options
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: chart
+
   # Email Transaction Parser for Bank Transactions
   emailTransactionParser:
     handler: src/functions/email-transaction-parser/index.handler

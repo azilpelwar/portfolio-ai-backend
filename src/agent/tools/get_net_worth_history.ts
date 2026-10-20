@@ -10,6 +10,7 @@ import { toolResult } from './result.js';
 import { resolveDisplayCurrency } from './shared/currency.js';
 import { todayUtc } from './shared/dates.js';
 import { downsampleSeries } from './shared/downsample.js';
+import { collapseFxDropFootnotes } from '../charts/footnotes.js';
 import {
   FOOTNOTE_NET_WORTH_SHARE_COUNTS,
   NET_WORTH_SHARE_COUNT_CUTOFF,
@@ -135,6 +136,7 @@ async function handleGetNetWorthHistory(
     ]);
 
     const footnotes: string[] = [];
+    const droppedFxDates: string[] = [];
     const points: Array<{ date: string; value: number; estimated: boolean }> =
       [];
 
@@ -143,7 +145,7 @@ async function handleGetNetWorthHistory(
       if (!date) continue;
       const missingFx = Number(row.missing_fx) || 0;
       if (missingFx > 0 || row.value == null) {
-        footnotes.push(`Dropped ${date}: FX rate unavailable.`);
+        droppedFxDates.push(date);
         continue;
       }
       const value = Number(row.value);
@@ -155,6 +157,11 @@ async function handleGetNetWorthHistory(
         row.estimated === 't' ||
         row.estimated === 'true';
       points.push({ date, value: roundDisplay(value), estimated });
+    }
+
+    const collapsed = collapseFxDropFootnotes(droppedFxDates);
+    if (collapsed) {
+      footnotes.push(collapsed);
     }
 
     if (

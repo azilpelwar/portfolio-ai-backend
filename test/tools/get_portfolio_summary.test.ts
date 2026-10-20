@@ -26,7 +26,8 @@ function expectedTotal(currency: 'CAD' | 'USD' | 'INR'): number {
   const cadInr = 61.39705882;
   const native = {
     TAAPL: { v: 1900, c: 'USD' as const },
-    TSHOP: { v: 2200, c: 'CAD' as const },
+    TSHOP_CA: { v: 2200, c: 'CAD' as const },
+    TSHOP_US: { v: 800, c: 'USD' as const },
     TINFY: { v: 75000, c: 'INR' as const },
     TVTI: { v: 1250, c: 'USD' as const },
     TINEUNC: { v: 10000, c: 'INR' as const },

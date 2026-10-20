@@ -57,7 +57,8 @@ export {
   type SymbolResolveOk,
   type SymbolResolveOption,
   type SymbolResolveResult,
-} from './shared/index.js';export {
+} from './shared/index.js';
+export {
   READ_TOOL_NAMES,
   registerReadTools,
 } from './registerReadTools.js';
@@ -89,10 +90,18 @@ export {
   registerTxnWatchlistTools,
   TXN_WATCHLIST_TOOL_NAMES,
 } from './registerTxnWatchlistTools.js';
+export {
+  CHART_TOOL_NAMES,
+  registerChartTools,
+} from './registerChartTools.js';
+export { renderChartTool, renderChartInput } from './render_chart.js';
+export { buildChart, chartPointCount } from '../charts/buildChart.js';
 
+import { registerChartTools } from './registerChartTools.js';
 import { registerReadTools } from './registerReadTools.js';
 import { registerTxnWatchlistTools } from './registerTxnWatchlistTools.js';
 
-// Production load path: register #33 / #34 tools when the tools package is imported.
+// Production load path: register #33 / #34 / #35 tools when the package is imported.
 registerReadTools();
 registerTxnWatchlistTools();
+registerChartTools();

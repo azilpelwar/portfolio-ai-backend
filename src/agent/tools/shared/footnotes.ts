@@ -4,6 +4,10 @@ export const FOOTNOTE_COST_BASIS_UNAVAILABLE = 'cost basis unavailable' as const
 export const FOOTNOTE_NET_WORTH_SHARE_COUNTS =
   'Net worth before 2026-10-17 assumes today\'s share counts.' as const;
 
+/** Holding row had a price but FX conversion returned null (N3). */
+export const FOOTNOTE_FX_UNAVAILABLE =
+  'Some holdings omitted converted value: FX rate unavailable.' as const;
+
 export const NET_WORTH_SHARE_COUNT_CUTOFF = '2026-10-17' as const;
 
 /** Round a numeric SQL/pg value for display (2 decimal places). */
