@@ -123,6 +123,26 @@ export async function loadHistory(
   return rows.reverse();
 }
 
+export async function lastAssistantModelId(
+  db: ToolDb,
+  userId: string,
+  conversationId: string,
+): Promise<string | null> {
+  const result = await db.query(
+    `SELECT model_id
+       FROM messages
+      WHERE conversation_id = $1::uuid
+        AND user_id = $2
+        AND role = 'assistant'
+        AND model_id IS NOT NULL
+      ORDER BY id DESC
+      LIMIT 1`,
+    [conversationId, userId],
+  );
+  const modelId = (result.rows[0] as { model_id: string | null } | undefined)?.model_id;
+  return modelId && modelId.length > 0 ? modelId : null;
+}
+
 export function blocksFromContent(content: unknown): ChatContentBlock[] | null {
   if (!Array.isArray(content)) return null;
   const blocks: ChatContentBlock[] = [];

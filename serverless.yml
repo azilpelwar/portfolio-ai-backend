@@ -466,6 +466,7 @@ functions:
     environment:
       FUNCTION_NAME: chat
       CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
+      ROUTER_ENABLED: ${env:ROUTER_ENABLED, 'false'}
 
   # Confirm or cancel a pending watchlist change. No model call.
   chatConfirm:

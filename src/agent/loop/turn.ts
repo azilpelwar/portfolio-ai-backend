@@ -40,11 +40,13 @@ import {
 } from './cost.js';
 import { hashUserId } from './hash.js';
 import { buildSystemPrompt, TOOL_DESCRIPTIONS } from './prompt.js';
+import { isHaikuModel, routerEnabled, selectChatModel, sonnetModelId } from './router.js';
 import {
   blocksFromContent,
   createConversation,
   findOwnedConversation,
   insertMessage,
+  lastAssistantModelId,
   loadHistory,
   type StoredRow,
 } from './store.js';
@@ -142,7 +144,7 @@ export async function runChatTurn(args: {
 }): Promise<void> {
   const { deps } = args;
   const started = deps.now().getTime();
-  const modelId = chatModelId();
+  let modelId = chatModelId();
   const userIdHash = hashUserId(args.userId);
   let conversationId: string | null = args.conversationId ?? null;
   let stopReason: StopReason | null = null;
@@ -285,6 +287,20 @@ export async function runChatTurn(args: {
       });
       messages.push({ role: 'user', content: userContent });
 
+      if (routerEnabled()) {
+        const previous = await lastAssistantModelId(
+          deps.db,
+          args.userId,
+          conversationId,
+        );
+        modelId = selectChatModel({
+          enabled: true,
+          message: args.message,
+          previousEscalated:
+            previous != null && previous.toLowerCase().includes('sonnet'),
+        });
+      }
+
       emit({
         type: 'meta',
         seq: seq++,
@@ -300,10 +316,14 @@ export async function runChatTurn(args: {
       const memories = await loadUserMemories(deps.db, args.userId);
       const system = buildSystemPrompt(args.displayCurrency, memories);
       let round = 0;
+      let escalatedForMaxTokens = false;
       const maxRounds = MAX_TOOL_CALLS + 2;
 
       while (round < maxRounds) {
         round += 1;
+        if (routerEnabled() && round >= 3 && isHaikuModel(modelId)) {
+          modelId = sonnetModelId();
+        }
         if (timedOut()) {
           errorCode = 'TURN_TIMEOUT';
           stopReason = 'error';
@@ -371,6 +391,15 @@ export async function runChatTurn(args: {
 
         const mapped = mapStop(live.stopReason);
         if (mapped === 'max_tokens') {
+          if (
+            routerEnabled() &&
+            isHaikuModel(modelId) &&
+            !escalatedForMaxTokens
+          ) {
+            escalatedForMaxTokens = true;
+            modelId = sonnetModelId();
+            continue;
+          }
           emit({ type: 'text_delta', seq: seq++, text: CUT_SHORT_NOTE });
           const content: ChatContentBlock[] = [
             { text: live.texts.join('') + CUT_SHORT_NOTE },
@@ -511,6 +540,12 @@ export async function runChatTurn(args: {
           },
         });
         toolCallsUsed += requests.length;
+        if (
+          routerEnabled() &&
+          outcomes.some((outcome) => outcome.status === 'error')
+        ) {
+          modelId = sonnetModelId();
+        }
 
         const resultBlocks: ChatContentBlock[] = outcomes.map((outcome) => ({
           toolResult: {
