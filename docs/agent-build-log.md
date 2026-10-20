@@ -133,7 +133,7 @@ None for M6.
 - **Migration `005_pgvector_search.sql`:** `vector` extension, `kb_documents`, `kb_chunks` (1,024 dims), `bank_transactions.description_tsv` plus a trigger, `description_embedding`. CI Postgres image is now `pgvector/pgvector:pg16` because `postgres:16` does not ship the extension.
 - **Corpus:** eight drafts in `kb/` (TFSA, RRSP, FHSA, NRE/NRO, net worth, profit and loss, day change, FX). Each file says draft — Ankur to approve. No tax advice and no contribution-limit numbers.
 - **Tools:** `search_knowledge` (cosine, top 5, titles) and `search_transactions` (tsvector + pgvector, reciprocal rank fusion, top 20, user-scoped).
-- **Scripts:** `yarn kb:ingest` and `yarn kb:backfill-transactions`. Both call Titan Text Embeddings v2 unless `EMBED_FAKE=1`. Tests stub the embedder and never call Bedrock.
+- **Scripts:** `yarn kb:ingest` and `yarn kb:backfill-transactions` (`scripts/*.mts` so they stay ESM). Both call Titan Text Embeddings v2 unless `EMBED_FAKE=1`. Tests stub the embedder and never call Bedrock. A `scripts/package.json` with `"type": "module"` was removed: it made `scripts/db-ci-setup.js` an ES module and CI could not apply migrations.
 - **Evals:** cases 17–20 are on the mock. The coffee case's SQL proof is `coffee search finds the merchant rows that do not say coffee` once pgvector is present.
 - **No new npm dependency.** New model id `amazon.titan-embed-text-v2:0` (InvokeModel, already on the role).
 
