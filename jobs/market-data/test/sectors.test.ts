@@ -407,6 +407,49 @@ describe('isDowngrade', () => {
       ),
     ).toBe(false);
   });
+
+  it('rule 1 asset_type_override is never a downgrade (even with null sector)', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 7,
+          market: 'US',
+          symbol: 'ATO',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:4:stock_list:nasdaq',
+          asset_type_override: 'EQUITY',
+        }),
+        decision({
+          assetType: 'EQUITY',
+          rule: 'rule:1:asset_type_override',
+          sector: null,
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('rule 2 broker is never a downgrade (even with null sector)', () => {
+    expect(
+      isDowngrade(
+        security({
+          id: 8,
+          market: 'US',
+          symbol: 'BRK',
+          classified_at: new Date('2026-01-01T00:00:00Z'),
+          asset_type: 'EQUITY',
+          sector: 'Financials',
+          classification_source: 'rule:4:stock_list:nasdaq',
+        }),
+        decision({
+          assetType: 'ETF',
+          rule: 'rule:2:broker',
+          sector: null,
+        }),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('cli parseArgs sector commands', () => {

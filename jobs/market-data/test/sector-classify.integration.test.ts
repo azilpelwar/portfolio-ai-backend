@@ -760,4 +760,79 @@ function mockS3(
     expect(report.otherSecurities.filter((s) => s.id === id)).toHaveLength(0);
     expect(await rowSnapshot(id)).toEqual(before);
   });
+
+  it('rule 1 override stamps classification_source even when missing from snapshot', async () => {
+    const symbol = `R1OV${Date.now().toString().slice(-6)}`;
+    const id = await seedSecurity({
+      market: 'US',
+      symbol,
+      name: 'Rule One Override Co',
+      sector: 'Financials',
+      sector_override: 'Energy',
+      asset_type: 'EQUITY',
+      asset_type_override: 'EQUITY',
+      classification_source: 'rule:4:stock_list:nasdaq',
+      classified_at: new Date('2026-07-01T00:00:00Z'),
+      country: 'US',
+      industry: 'Banks',
+    });
+    // Valid nasdaq snapshot that does not contain this symbol.
+    const objects = new Map([
+      [
+        'sector-sources/nasdaq/2026-10.csv',
+        { body: fixture('nasdaq_sample.csv'), lastModified: new Date() },
+      ],
+    ]);
+
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
+    );
+
+    expect(ownedSkipped(report)).toHaveLength(0);
+    const after = await rowSnapshot(id);
+    expect(after.classification_source).toBe('rule:1:asset_type_override');
+    expect(after.sector).toBe('Financials');
+    expect(after.sector_override).toBe('Energy');
+    expect(after.asset_type).toBe('EQUITY');
+  });
+
+  it('in-snapshot unmapped label keep uses would downgrade (not not in snapshot)', async () => {
+    const symbol = `UNMAP${Date.now().toString().slice(-6)}`;
+    const id = await seedSecurity({
+      market: 'US',
+      symbol,
+      name: 'Unmapped Label Keep Co',
+      sector: 'Financials',
+      asset_type: 'EQUITY',
+      classification_source: 'rule:4:stock_list:nasdaq',
+      classified_at: new Date('2026-08-01T00:00:00Z'),
+      country: 'US',
+      industry: 'Banks',
+    });
+    const before = await rowSnapshot(id);
+    // Present in snapshot with Miscellaneous — unmapped → EQUITY Unclassified.
+    const nasdaqCsv = [
+      'symbol,name,sector,industry,country',
+      `${symbol},Unmapped Label Keep Co,Miscellaneous,Blank Checks,United States`,
+      '',
+    ].join('\n');
+    const objects = new Map([
+      [
+        'sector-sources/nasdaq/2026-10.csv',
+        { body: Buffer.from(nasdaqCsv, 'utf8'), lastModified: new Date() },
+      ],
+    ]);
+
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
+    );
+
+    const skippedOwned = ownedSkipped(report);
+    expect(skippedOwned).toHaveLength(1);
+    expect(skippedOwned[0]?.id).toBe(id);
+    expect(skippedOwned[0]?.source).toBe('nasdaq');
+    expect(skippedOwned[0]?.reason.startsWith('would downgrade')).toBe(true);
+    expect(skippedOwned[0]?.reason).not.toBe('not in snapshot');
+    expect(await rowSnapshot(id)).toEqual(before);
+  });
 });
