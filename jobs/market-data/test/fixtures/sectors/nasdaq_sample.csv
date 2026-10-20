@@ -1,0 +1,4 @@
+symbol,name,lastsale,netchange,pctchange,marketCap,country,ipoyear,volume,sector,industry,url
+AAPL,Apple Inc. Common Stock,$190.00,1.00,0.53%,3000000000000,United States,1980,1000,Technology,Computer Manufacturing,/market-activity/stocks/aapl
+JPM,JP Morgan Chase & Co. Common Stock,$200.00,-1.00,-0.50%,500000000000,United States,0,2000,Finance,Major Banks,/market-activity/stocks/jpm
+XYZ,Example Misc Corp,$10.00,0.00,0.00%,1000000,United States,2020,100,Miscellaneous,Blank Checks,/market-activity/stocks/xyz
