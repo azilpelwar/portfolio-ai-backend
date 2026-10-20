@@ -246,9 +246,39 @@ function isRealSector(sector: string | null | undefined): boolean {
 }
 
 /**
+ * True when the security appears on the market's stock-list snapshot
+ * (symbol match, or ISIN match attributed to that source).
+ * Used only to choose the skip reason string — not to gate classification.
+ */
+export function isInStockSnapshot(
+  security: SecurityForClassify,
+  indexes: SnapshotIndexes,
+  stockSource: SectorSource,
+): boolean {
+  const table = indexes.stockBySource.get(stockSource);
+  if (!table) {
+    return false;
+  }
+  const market =
+    stockSource === 'nse' ? 'IN' : stockSource === 'tmx' ? 'CA' : 'US';
+  if (table.has(marketKey(market, security.symbol))) {
+    return true;
+  }
+  if (security.isin) {
+    const hit = indexes.byIsin.get(security.isin.toUpperCase());
+    if (hit?.source === stockSource) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * True when applying `decision` would downgrade an already-classified row.
  * Lead ruling (ii): never downgrade, but don't freeze — upgrades and moves to
  * ETF/FUND still apply. Rows stored as `rule:6:other` are never "kept".
+ * Rule 1 / rule 2 decisions never count as downgrades (sector is null by
+ * shape; rule 1's apply path does not write asset_type/sector).
  *
  * Downgrade when:
  * (a) new asset_type is OTHER and stored asset_type is non-null and not OTHER, or
@@ -266,6 +296,10 @@ export function isDowngrade(
     return false;
   }
   if (stored.classification_source === 'rule:6:other') {
+    return false;
+  }
+  // Override / broker decisions never downgrade — stamp normally.
+  if (decision.rule === 'rule:1:asset_type_override' || decision.rule === 'rule:2:broker') {
     return false;
   }
   if (
