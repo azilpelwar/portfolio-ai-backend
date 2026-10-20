@@ -105,4 +105,26 @@ None for M3. Memory confirm waits for M8.
 
 None for M5.
 
+## M6 — conversations and summarization
+
+- **Commits:** `175b75c` `feat(m6): conversation endpoints and Haiku summary past 20 messages` through `98b1299` `test(m6): conversation CRUD, summary billing, and eval case 16`.
+
+- **Behavior:** `GET /conversations` (20 per page, newest first, cursor, excludes deleted), `GET /conversations/{id}/messages` (text, charts, tool trace, pending card; raw tool blocks are not returned), `PATCH` title 1–80 → 204, `DELETE` soft delete → 204. Another user's id is 404 `CONVERSATION_NOT_FOUND`.
+- **Summary:** more than 20 non-ledger messages → Haiku 4.5 summarizes everything older than the last 20 into `conversations.summary` (300 words). The summary is the first context message. Cost is a `system` row with `summaryCost` and counts toward caps. Model id is the Haiku id.
+- **Charts:** tool rows now persist the full tool result. History reload strips `chart` again before the model sees it.
+- **Tests:** `lists newest first, pages at 20, and hides another user`, `returns messages with chart and tool trace, and 404s another user`, `renames and soft-deletes, and 404s another user`, `summarizes messages older than the last 20 and bills Haiku`. Eval case 16 passes on the mock (16/16, two runs).
+- **Migrations:** none. Summary columns already exist on `conversations`.
+- **serverless:** function `conversations` on the four routes above, same Clerk authorizer, timeout 30. No new SSM or env. No new dependency.
+
+### Flagged for Ankur
+
+- Pending-card text on `GET .../messages` is rebuilt from the action type and symbol (`Add AAPL to your watchlist?`). The original stream summary is not stored.
+- Confirm outcome rows (`role = system`) are omitted from the messages list. The model still receives them through history.
+- Eval case 16 on the mock checks `chart.params.symbol = AAPL`. Tool arguments are not on the stream. The Haiku path is the loop test, not the mock.
+
+### Questions for Ankur
+
+None for M6.
+
+
 
