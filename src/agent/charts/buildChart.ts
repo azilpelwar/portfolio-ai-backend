@@ -17,6 +17,7 @@ import {
 import type { ToolDb } from '../tools/registry.js';
 import { resolveDisplayCurrency } from '../tools/shared/currency.js';
 import {
+  FOOTNOTE_FX_UNAVAILABLE,
   FOOTNOTE_NET_WORTH_SHARE_COUNTS,
   NET_WORTH_SHARE_COUNT_CUTOFF,
   roundDisplay,
@@ -532,6 +533,31 @@ async function buildHoldingValueChart(
   };
 }
 
+/** SQL group key: security_id, or symbol when security_id is null (N32). */
+const HOLDING_GROUP_KEY_SQL =
+  `COALESCE(h.security_id::text, 'sym:' || h.symbol)`;
+
+type HoldingGroupMeta = {
+  groupKey: string;
+  securityId: number | null;
+  symbol: string;
+  market: string | null;
+  exchange: string | null;
+  currency: string | null;
+};
+
+function labelsForHoldingGroups(rows: HoldingGroupMeta[]): Map<string, string> {
+  const symbolCounts = new Map<string, number>();
+  for (const row of rows) {
+    symbolCounts.set(row.symbol, (symbolCounts.get(row.symbol) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const row of rows) {
+    labels.set(row.groupKey, barLabelFor(row, symbolCounts));
+  }
+  return labels;
+}
+
 async function buildAllocationChart(
   db: ToolDb,
   ctx: ChartBuildContext,
@@ -541,66 +567,142 @@ async function buildAllocationChart(
   const footnotes: string[] = [];
   const series = emptySeries(DISPLAY_CURRENCIES);
 
-  const groupExpr = (() => {
-    switch (groupBy) {
-      case 'currency':
-        return 'h.currency';
-      case 'sector':
-        return 'effective_sector(h.security_id)';
-      case 'account_type':
-        return `COALESCE(pa.account_type, 'Manual')`;
-      case 'holding':
-        return 'h.symbol';
-      default: {
-        const _exhaustive: never = groupBy;
-        throw new Error(`Unknown groupBy: ${String(_exhaustive)}`);
-      }
+  if (groupBy === 'holding') {
+    // N34: same security_id grouping + dual-listed labels as holdings_bar.
+    for (const currency of DISPLAY_CURRENCIES) {
+      const valueConverted = convertAmountSql(
+        'h.shares * h.current_price',
+        'h.currency',
+        '$2::text',
+        'COALESCE(sp.price_date, $3::date)',
+      );
+      const result = await db.query(
+        `SELECT
+           ${HOLDING_GROUP_KEY_SQL} AS group_key,
+           MIN(h.security_id) AS security_id,
+           MIN(h.symbol) AS symbol,
+           MIN(s.market) AS market,
+           MIN(s.exchange) AS exchange,
+           MIN(COALESCE(s.currency, h.currency)) AS currency,
+           SUM(CASE WHEN h.current_price IS NULL THEN NULL
+                    ELSE ${valueConverted} END)::text AS value
+         FROM holdings h
+         LEFT JOIN securities s ON s.id = h.security_id
+         LEFT JOIN LATERAL (
+           SELECT p.price_date
+             FROM security_prices p
+            WHERE h.security_id IS NOT NULL
+              AND p.security_id = h.security_id
+            ORDER BY p.price_date DESC
+            LIMIT 1
+         ) sp ON true
+        WHERE h.user_id = $1
+          AND h.shares > 0
+        GROUP BY ${HOLDING_GROUP_KEY_SQL}
+       HAVING SUM(CASE WHEN h.current_price IS NULL THEN NULL
+                       ELSE ${valueConverted} END) IS NOT NULL
+        ORDER BY SUM(CASE WHEN h.current_price IS NULL THEN NULL
+                          ELSE ${valueConverted} END) DESC,
+                 MIN(h.symbol) ASC`,
+        [ctx.userId, currency, asOf],
+      );
+
+      const metas: HoldingGroupMeta[] = (
+        result.rows as Array<{
+          group_key: string;
+          security_id: string | number | null;
+          symbol: string;
+          market: string | null;
+          exchange: string | null;
+          currency: string | null;
+          value: string;
+        }>
+      ).map((row) => ({
+        groupKey: row.group_key,
+        securityId:
+          row.security_id == null || row.security_id === ''
+            ? null
+            : Number(row.security_id),
+        symbol: row.symbol,
+        market: row.market,
+        exchange: row.exchange,
+        currency: row.currency,
+      }));
+      const labels = labelsForHoldingGroups(metas);
+      const slices = collapsePieSlices(
+        (result.rows as Array<{ group_key: string; value: string }>).map(
+          (row) => ({
+            key: labels.get(row.group_key) ?? row.group_key,
+            value: Number(row.value),
+          }),
+        ),
+      );
+      series[currency] = slices.map((s) => ({
+        x: s.key,
+        y: roundDisplay(s.value),
+      }));
     }
-  })();
+  } else {
+    const groupExpr = (() => {
+      switch (groupBy) {
+        case 'currency':
+          return 'h.currency';
+        case 'sector':
+          return 'effective_sector(h.security_id)';
+        case 'account_type':
+          return `COALESCE(pa.account_type, 'Manual')`;
+        default: {
+          // `holding` is handled above; keep exhaustiveness.
+          const _exhaustive: never = groupBy;
+          throw new Error(`Unknown groupBy: ${String(_exhaustive)}`);
+        }
+      }
+    })();
 
-  for (const currency of DISPLAY_CURRENCIES) {
-    const valueConverted = convertAmountSql(
-      'h.shares * h.current_price',
-      'h.currency',
-      '$2::text',
-      'COALESCE(sp.price_date, $3::date)',
-    );
-    const result = await db.query(
-      `SELECT key, SUM(value_converted)::text AS value
-         FROM (
-           SELECT
-             ${groupExpr} AS key,
-             CASE WHEN h.current_price IS NULL THEN NULL
-                  ELSE ${valueConverted} END AS value_converted
-           FROM holdings h
-           LEFT JOIN plaid_accounts pa ON pa.id = h.plaid_account_id
-           LEFT JOIN LATERAL (
-             SELECT p.close, p.prev_close, p.price_date
-               FROM security_prices p
-              WHERE h.security_id IS NOT NULL
-                AND p.security_id = h.security_id
-              ORDER BY p.price_date DESC
-              LIMIT 1
-           ) sp ON true
-          WHERE h.user_id = $1
-            AND h.shares > 0
-         ) raw
-        WHERE value_converted IS NOT NULL
-        GROUP BY key
-        ORDER BY SUM(value_converted) DESC, key ASC`,
-      [ctx.userId, currency, asOf],
-    );
+    for (const currency of DISPLAY_CURRENCIES) {
+      const valueConverted = convertAmountSql(
+        'h.shares * h.current_price',
+        'h.currency',
+        '$2::text',
+        'COALESCE(sp.price_date, $3::date)',
+      );
+      const result = await db.query(
+        `SELECT key, SUM(value_converted)::text AS value
+           FROM (
+             SELECT
+               ${groupExpr} AS key,
+               CASE WHEN h.current_price IS NULL THEN NULL
+                    ELSE ${valueConverted} END AS value_converted
+             FROM holdings h
+             LEFT JOIN plaid_accounts pa ON pa.id = h.plaid_account_id
+             LEFT JOIN LATERAL (
+               SELECT p.close, p.prev_close, p.price_date
+                 FROM security_prices p
+                WHERE h.security_id IS NOT NULL
+                  AND p.security_id = h.security_id
+                ORDER BY p.price_date DESC
+                LIMIT 1
+             ) sp ON true
+            WHERE h.user_id = $1
+              AND h.shares > 0
+           ) raw
+          WHERE value_converted IS NOT NULL
+          GROUP BY key
+          ORDER BY SUM(value_converted) DESC, key ASC`,
+        [ctx.userId, currency, asOf],
+      );
 
-    const slices = collapsePieSlices(
-      (result.rows as Array<{ key: string; value: string }>).map((row) => ({
-        key: String(row.key),
-        value: Number(row.value),
-      })),
-    );
-    series[currency] = slices.map((s) => ({
-      x: s.key,
-      y: roundDisplay(s.value),
-    }));
+      const slices = collapsePieSlices(
+        (result.rows as Array<{ key: string; value: string }>).map((row) => ({
+          key: String(row.key),
+          value: Number(row.value),
+        })),
+      );
+      series[currency] = slices.map((s) => ({
+        x: s.key,
+        y: roundDisplay(s.value),
+      }));
+    }
   }
 
   if (DISPLAY_CURRENCIES.every((c) => series[c]!.length === 0)) {
@@ -658,7 +760,8 @@ async function buildHoldingsBarChart(
   const footnotes: string[] = [];
   const series = emptySeries(DISPLAY_CURRENCIES);
 
-  // Rank by display-currency value, group by security_id (symbol fallback).
+  // Rank by display-currency value. Group by security_id only (N32) — use
+  // MIN(symbol/…) so lots that share a security_id never double-count.
   const rankValue = convertAmountSql(
     'h.shares * h.current_price',
     'h.currency',
@@ -669,12 +772,12 @@ async function buildHoldingsBarChart(
     `SELECT group_key, security_id, symbol, market, exchange, currency, value_converted
        FROM (
          SELECT
-           COALESCE(h.security_id::text, 'sym:' || h.symbol) AS group_key,
-           h.security_id,
-           h.symbol,
-           s.market,
-           s.exchange,
-           COALESCE(s.currency, h.currency) AS currency,
+           ${HOLDING_GROUP_KEY_SQL} AS group_key,
+           MIN(h.security_id) AS security_id,
+           MIN(h.symbol) AS symbol,
+           MIN(s.market) AS market,
+           MIN(s.exchange) AS exchange,
+           MIN(COALESCE(s.currency, h.currency)) AS currency,
            SUM(CASE WHEN h.current_price IS NULL THEN NULL
                     ELSE ${rankValue} END) AS value_converted
          FROM holdings h
@@ -689,9 +792,7 @@ async function buildHoldingsBarChart(
          ) sp ON true
         WHERE h.user_id = $1
           AND h.shares > 0
-        GROUP BY COALESCE(h.security_id::text, 'sym:' || h.symbol),
-                 h.security_id, h.symbol, s.market, s.exchange,
-                 COALESCE(s.currency, h.currency)
+        GROUP BY ${HOLDING_GROUP_KEY_SQL}
        ) t
       WHERE value_converted IS NOT NULL
       ORDER BY value_converted DESC, symbol ASC, group_key ASC
@@ -708,29 +809,23 @@ async function buildHoldingsBarChart(
     currency: string | null;
   }>;
 
-  const symbolCounts = new Map<string, number>();
-  for (const row of rawRows) {
-    symbolCounts.set(row.symbol, (symbolCounts.get(row.symbol) ?? 0) + 1);
-  }
-
-  const bars: RankedHoldingBar[] = rawRows.map((row) => {
-    const securityId =
+  const metas: HoldingGroupMeta[] = rawRows.map((row) => ({
+    groupKey: row.group_key,
+    securityId:
       row.security_id == null || row.security_id === ''
         ? null
-        : Number(row.security_id);
-    const meta = {
-      symbol: row.symbol,
-      securityId,
-      market: row.market,
-      exchange: row.exchange,
-      currency: row.currency,
-    };
-    return {
-      groupKey: row.group_key,
-      ...meta,
-      label: barLabelFor(meta, symbolCounts),
-    };
-  });
+        : Number(row.security_id),
+    symbol: row.symbol,
+    market: row.market,
+    exchange: row.exchange,
+    currency: row.currency,
+  }));
+  const labels = labelsForHoldingGroups(metas);
+
+  const bars: RankedHoldingBar[] = metas.map((meta) => ({
+    ...meta,
+    label: labels.get(meta.groupKey) ?? meta.symbol,
+  }));
 
   const missingPrice = await missingPriceFootnote(db, ctx.userId);
   if (missingPrice) {
@@ -741,6 +836,7 @@ async function buildHoldingsBarChart(
     footnotes.push('No holdings found for this account.');
   } else {
     const groupKeys = bars.map((b) => b.groupKey);
+    let droppedFx = false;
     for (const currency of DISPLAY_CURRENCIES) {
       const valueConverted = convertAmountSql(
         'h.shares * h.current_price',
@@ -749,7 +845,7 @@ async function buildHoldingsBarChart(
         'COALESCE(sp.price_date, $3::date)',
       );
       const result = await db.query(
-        `SELECT COALESCE(h.security_id::text, 'sym:' || h.symbol) AS group_key,
+        `SELECT ${HOLDING_GROUP_KEY_SQL} AS group_key,
                 SUM(CASE WHEN h.current_price IS NULL THEN NULL
                          ELSE ${valueConverted} END)::text AS value
            FROM holdings h
@@ -763,8 +859,8 @@ async function buildHoldingsBarChart(
            ) sp ON true
           WHERE h.user_id = $1
             AND h.shares > 0
-            AND COALESCE(h.security_id::text, 'sym:' || h.symbol) = ANY($4::text[])
-          GROUP BY COALESCE(h.security_id::text, 'sym:' || h.symbol)`,
+            AND ${HOLDING_GROUP_KEY_SQL} = ANY($4::text[])
+          GROUP BY ${HOLDING_GROUP_KEY_SQL}`,
         [ctx.userId, currency, asOf, groupKeys],
       );
       const byKey = new Map(
@@ -772,10 +868,20 @@ async function buildHoldingsBarChart(
           (r) => [r.group_key, r.value == null ? null : Number(r.value)],
         ),
       );
-      series[currency] = bars.map((bar) => ({
-        x: bar.label,
-        y: roundDisplay(byKey.get(bar.groupKey) ?? 0),
-      }));
+      // N33: never coerce missing FX to 0 — omit the bar and footnote (page 5).
+      const points: ChartPoint[] = [];
+      for (const bar of bars) {
+        const raw = byKey.get(bar.groupKey);
+        if (raw == null || !Number.isFinite(raw)) {
+          droppedFx = true;
+          continue;
+        }
+        points.push({ x: bar.label, y: roundDisplay(raw) });
+      }
+      series[currency] = points;
+    }
+    if (droppedFx && !footnotes.includes(FOOTNOTE_FX_UNAVAILABLE)) {
+      footnotes.push(FOOTNOTE_FX_UNAVAILABLE);
     }
   }
 
