@@ -26,13 +26,23 @@ export const ActionTypeSchema = z.enum([
 export type ActionType = z.infer<typeof ActionTypeSchema>;
 
 /**
- * done.stopReason (page 3 field; page 5: max_tokens is first-class, no error event).
- * Includes common Converse stop reasons used by the agent loop.
+ * done.stopReason values (page 3, decided 2026-10-19, frontend #11):
+ * `end_turn` | `max_tokens` | `content_filtered` | `error`.
+ *
+ * - `end_turn` — normal finish (Bedrock `end_turn` / `stop_sequence`; also when
+ *   the tool limit was hit and the model answered with what it had).
+ * - `max_tokens` — answer cut short; backend already streamed the cut-short note.
+ * - `content_filtered` — Bedrock `content_filtered` / `guardrail_intervened`.
+ * - `error` — turn ended after a stream `error` event.
+ *
+ * `tool_use` never appears in `done` (the agent loop continues). A client Stop
+ * or dropped connection produces no `done` event.
  */
 export const StopReasonSchema = z.enum([
   'end_turn',
-  'tool_use',
   'max_tokens',
+  'content_filtered',
+  'error',
 ]);
 export type StopReason = z.infer<typeof StopReasonSchema>;
 
@@ -72,12 +82,54 @@ export const ChatRequestSchema = z.object({
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
-/** Non-stream error envelope (page 3). */
+/**
+ * Known non-stream API error codes (page 3) for reference only.
+ * Not enforced on `ApiErrorSchema.error.code` (that stays `z.string()`).
+ * Narrowing the envelope to this union needs its own contract-change issue.
+ * Stream event codes (`TURN_TIMEOUT`, `MODEL_ERROR`, …) are separate.
+ */
+export const ApiErrorCodeSchema = z.enum([
+  'INVALID_INPUT',
+  'UNAUTHORIZED',
+  'CONVERSATION_NOT_FOUND',
+  'USAGE_LIMIT',
+  'CHAT_DISABLED',
+  'ACTION_NOT_FOUND',
+  'ACTION_EXPIRED',
+  'ACTION_ALREADY_DECIDED',
+  'UNKNOWN_SYMBOL',
+]);
+export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
+
+/** Confirm/cancel outcome payload on POST /chat/confirm (page 3). */
+export const ConfirmResultSchema = z.object({
+  outcome: z.string(),
+  summary: z.string(),
+});
+export type ConfirmResult = z.infer<typeof ConfirmResultSchema>;
+
+/**
+ * Non-stream error envelope (page 3).
+ *
+ * Optional fields (same pattern as `resetAt` for `USAGE_LIMIT`):
+ * - `resetAt` — only for `USAGE_LIMIT`
+ * - `decision` / `result` — only for `ACTION_ALREADY_DECIDED` (backend #26)
+ *
+ * Repeat decisions on POST /chat/confirm (page 3, decided 2026-10-19):
+ * - Same decision again → **200** with the stored `{ status, result }` body
+ *   (idempotent; no side effect runs twice).
+ * - Opposite decision → **409** `ACTION_ALREADY_DECIDED` with `decision` and
+ *   `result` (`result` is `null` when the original decision was `cancelled`).
+ *
+ * Handler implementation is M3; this file only publishes the types.
+ */
 export const ApiErrorSchema = z.object({
   error: z.object({
     code: z.string(),
     message: z.string(),
     resetAt: z.string().optional(),
+    decision: z.enum(['confirmed', 'cancelled']).optional(),
+    result: ConfirmResultSchema.nullable().optional(),
   }),
   requestId: z.string(),
 });

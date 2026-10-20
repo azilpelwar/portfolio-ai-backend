@@ -1,5 +1,6 @@
 import {
   ActionTypeSchema,
+  ApiErrorSchema,
   ChatRequestSchema,
   DoneEventSchema,
   StopReasonSchema,
@@ -15,16 +16,104 @@ describe('contract (page 3)', () => {
     ]);
   });
 
-  it('done.stopReason allows max_tokens (page 5)', () => {
-    expect(StopReasonSchema.parse('max_tokens')).toBe('max_tokens');
-    expect(StopReasonSchema.parse('end_turn')).toBe('end_turn');
-    expect(
-      DoneEventSchema.parse({
-        type: 'done',
-        seq: 1,
-        stopReason: 'max_tokens',
-      }),
-    ).toEqual({ type: 'done', seq: 1, stopReason: 'max_tokens' });
+  describe('done.stopReason (#11)', () => {
+    it('accepts exactly the four page-3 values', () => {
+      expect(StopReasonSchema.options).toEqual([
+        'end_turn',
+        'max_tokens',
+        'content_filtered',
+        'error',
+      ]);
+      for (const stopReason of StopReasonSchema.options) {
+        expect(StopReasonSchema.parse(stopReason)).toBe(stopReason);
+        expect(
+          DoneEventSchema.parse({
+            type: 'done',
+            seq: 1,
+            stopReason,
+          }),
+        ).toEqual({ type: 'done', seq: 1, stopReason });
+      }
+    });
+
+    it('rejects tool_use (never a done value)', () => {
+      expect(StopReasonSchema.safeParse('tool_use').success).toBe(false);
+      expect(
+        DoneEventSchema.safeParse({
+          type: 'done',
+          seq: 1,
+          stopReason: 'tool_use',
+        }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe('ACTION_ALREADY_DECIDED 409 shape (#26)', () => {
+    it('parses with result null (original was cancelled)', () => {
+      expect(
+        ApiErrorSchema.parse({
+          error: {
+            code: 'ACTION_ALREADY_DECIDED',
+            message: 'This action was already cancelled.',
+            decision: 'cancelled',
+            result: null,
+          },
+          requestId: 'req-1',
+        }),
+      ).toEqual({
+        error: {
+          code: 'ACTION_ALREADY_DECIDED',
+          message: 'This action was already cancelled.',
+          decision: 'cancelled',
+          result: null,
+        },
+        requestId: 'req-1',
+      });
+    });
+
+    it('parses with result object (original was confirmed)', () => {
+      expect(
+        ApiErrorSchema.parse({
+          error: {
+            code: 'ACTION_ALREADY_DECIDED',
+            message: 'This action was already confirmed.',
+            decision: 'confirmed',
+            result: {
+              outcome: 'added',
+              summary: 'AAPL added to your watchlist.',
+            },
+          },
+          requestId: 'req-2',
+        }),
+      ).toEqual({
+        error: {
+          code: 'ACTION_ALREADY_DECIDED',
+          message: 'This action was already confirmed.',
+          decision: 'confirmed',
+          result: {
+            outcome: 'added',
+            summary: 'AAPL added to your watchlist.',
+          },
+        },
+        requestId: 'req-2',
+      });
+    });
+
+    it('rejects decision values other than confirmed or cancelled', () => {
+      for (const decision of ['pending', '', 123] as const) {
+        expect(
+          ApiErrorSchema.safeParse({
+            error: {
+              code: 'ACTION_ALREADY_DECIDED',
+              message: 'This action was already confirmed.',
+              decision,
+              result: null,
+            },
+            requestId: 'req-3',
+          }).success,
+        ).toBe(false);
+      }
+    });
   });
 
   describe('ChatRequestSchema message', () => {
