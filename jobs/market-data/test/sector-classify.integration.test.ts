@@ -318,6 +318,74 @@ function mockS3(
     expect(jobsAfter.rows[0]?.c).toBe(jobsBefore.rows[0]?.c);
   });
 
+  it('indiaIsinMatches counts NSE ISIN hits (dry-run and apply)', async () => {
+    // Snapshot symbol FXCO1; security symbol differs so the match is by ISIN only.
+    const fakeIsin = 'INEZZZA01017';
+    const securitySymbol = `ISINONLY${Date.now().toString().slice(-8)}`;
+    const id = await seedSecurity({
+      market: 'IN',
+      symbol: securitySymbol,
+      isin: fakeIsin,
+      name: 'Fixture Security Diff Symbol Ltd',
+      sector: null,
+      asset_type: null,
+      asset_type_override: null,
+      classified_at: null,
+      country: 'IN',
+    });
+    await pool.query(
+      `INSERT INTO sector_map (source, raw_label, sector) VALUES
+         ('nse', 'Information Technology', 'Information Technology')
+       ON CONFLICT DO NOTHING`,
+    );
+
+    const objects = new Map([
+      [
+        'sector-sources/nse/2026-10.csv',
+        { body: fixture('nse_isin_match.csv'), lastModified: new Date() },
+      ],
+    ]);
+
+    const expectedIsinHits = await pool.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM securities
+       WHERE market = 'IN'
+         AND isin IS NOT NULL
+         AND (isin LIKE 'INE%' OR isin LIKE 'INF%')`,
+    );
+    const expectedCount = Number(expectedIsinHits.rows[0]!.n);
+    expect(expectedCount).toBeGreaterThanOrEqual(1);
+
+    for (const dryRun of [true, false]) {
+      // Re-seed classified_at NULL before apply so both modes see the row.
+      if (!dryRun) {
+        await pool.query(
+          `UPDATE securities SET classified_at = NULL, classification_source = NULL,
+             asset_type = NULL, sector = NULL WHERE id = $1`,
+          [id],
+        );
+      }
+
+      const { report } = await runSectorClassify(
+        pool,
+        { dryRun, mode: 'all' },
+        { s3: mockS3(objects), env },
+      );
+
+      const nse = report.bySource.find((s) => s.source === 'nse');
+      expect(nse?.status).toBe('ok');
+      expect(nse?.indiaIsinMatches).toBeGreaterThanOrEqual(1);
+      expect(nse?.indiaIsinMatches).toBe(expectedCount);
+      expect(nse?.byRule['rule:3:isin_india']).toBe(expectedCount);
+      expect(report.byRule['rule:3:isin_india']).toBe(expectedCount);
+    }
+
+    const after = await rowSnapshot(id);
+    expect(after.classification_source).toBe('rule:3:isin_india');
+    expect(after.asset_type).toBe('EQUITY');
+    expect(after.sector).toBe('Information Technology');
+    expect(after.classified_at).not.toBeNull();
+  });
+
   it('apply respects sector_override and never overwrites it (main UPDATE path)', async () => {
     // Matching nasdaq fixture row — AAPL in nasdaq_sample.csv
     const id = await seedSecurity({
