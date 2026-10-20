@@ -392,6 +392,43 @@ const ALLOCATION_SECTOR_EXPECTED = {
     }
   });
 
+  it('null security_id lots with the same symbol and different currencies stay separate [N37]', async () => {
+    const client = getToolsClient();
+    try {
+      // Unique key is (user_id, symbol, broker_source), so currency cannot
+      // distinguish rows. Same symbol + same currency must still be one bar;
+      // a second currency must be a second bar.
+      await client.query(
+        `INSERT INTO holdings (
+           user_id, portfolio_id, symbol, company_name, shares, average_price,
+           current_price, currency, broker_source, security_id, total_invested, current_value
+         )
+         SELECT 'user_tools_a', p.id, 'DUALORPH', 'Orphan dual', v.shares, 10, v.price,
+                v.currency, v.source, NULL, v.shares * 10, v.shares * v.price
+           FROM portfolios p
+           CROSS JOIN (VALUES
+             (10::numeric, 10::numeric, 'USD', 'manual_n37a'),
+             (5::numeric, 10::numeric, 'USD', 'manual_n37b'),
+             (4::numeric, 25::numeric, 'CAD', 'manual_n37c')
+           ) AS v(shares, price, currency, source)
+          WHERE p.user_id = 'user_tools_a'`,
+      );
+      const result = await render({ kind: 'holdings_bar' });
+      const chart = ChartPayloadSchema.parse(result.chart);
+      const bars = chart.series.CAD!.filter((p) => String(p.x).startsWith('DUALORPH'));
+      expect(bars.map((p) => p.x).sort()).toEqual(['DUALORPH (CAD)', 'DUALORPH (USD)']);
+      const byLabel = new Map(bars.map((p) => [p.x, p.y]));
+      // CAD: 4 × 25 = 100. USD: (10 + 5) × 10 × 1.36 = 204.
+      expect(byLabel.get('DUALORPH (CAD)')).toBeCloseTo(100, 2);
+      expect(byLabel.get('DUALORPH (USD)')).toBeCloseTo(204, 2);
+    } finally {
+      await client.query(
+        `DELETE FROM holdings
+          WHERE user_id = 'user_tools_a' AND broker_source LIKE 'manual_n37%'`,
+      );
+    }
+  });
+
   it('holdings_bar drops missing-FX bars (never 0) + FOOTNOTE_FX_UNAVAILABLE [N33]', async () => {
     const client = getToolsClient();
     try {

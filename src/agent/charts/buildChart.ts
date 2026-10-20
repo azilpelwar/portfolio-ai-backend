@@ -249,6 +249,12 @@ function barLabelFor(
   symbolCounts: Map<string, number>,
 ): string {
   if (
+    row.securityId == null &&
+    (symbolCounts.get(row.symbol) ?? 0) > 1
+  ) {
+    return `${row.symbol} (${row.currency ?? 'UNK'})`;
+  }
+  if (
     row.securityId != null &&
     row.market != null &&
     (symbolCounts.get(row.symbol) ?? 0) > 1
@@ -588,9 +594,13 @@ async function buildHoldingValueChart(
   };
 }
 
-/** SQL group key: security_id, or symbol when security_id is null (N32). */
+/**
+ * SQL group key: security_id when linked (N32).
+ * Null security_id groups by (symbol, currency) so the same raw symbol
+ * in two currencies stays two bars (N37).
+ */
 const HOLDING_GROUP_KEY_SQL =
-  `COALESCE(h.security_id::text, 'sym:' || h.symbol)`;
+  `CASE WHEN h.security_id IS NOT NULL THEN h.security_id::text ELSE 'sym:' || h.symbol || ':' || h.currency END`;
 
 type HoldingGroupMeta = {
   groupKey: string;
