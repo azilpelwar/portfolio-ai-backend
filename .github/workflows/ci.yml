@@ -59,6 +59,9 @@ jobs:
       - name: Test
         run: yarn test
 
+      - name: Eval against the mock (no Bedrock)
+        run: yarn eval
+
       - name: Market-data job install + typecheck + test (CI Postgres)
         working-directory: jobs/market-data
         run: |
