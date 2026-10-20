@@ -98,6 +98,22 @@ describe('contract (page 3)', () => {
         requestId: 'req-2',
       });
     });
+
+    it('rejects decision values other than confirmed or cancelled', () => {
+      for (const decision of ['pending', '', 123] as const) {
+        expect(
+          ApiErrorSchema.safeParse({
+            error: {
+              code: 'ACTION_ALREADY_DECIDED',
+              message: 'This action was already confirmed.',
+              decision,
+              result: null,
+            },
+            requestId: 'req-3',
+          }).success,
+        ).toBe(false);
+      }
+    });
   });
 
   describe('ChatRequestSchema message', () => {

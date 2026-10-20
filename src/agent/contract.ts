@@ -83,7 +83,9 @@ export const ChatRequestSchema = z.object({
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
 /**
- * Non-stream API error codes (page 3).
+ * Known non-stream API error codes (page 3) for reference only.
+ * Not enforced on `ApiErrorSchema.error.code` (that stays `z.string()`).
+ * Narrowing the envelope to this union needs its own contract-change issue.
  * Stream event codes (`TURN_TIMEOUT`, `MODEL_ERROR`, …) are separate.
  */
 export const ApiErrorCodeSchema = z.enum([
@@ -123,7 +125,7 @@ export type ConfirmResult = z.infer<typeof ConfirmResultSchema>;
  */
 export const ApiErrorSchema = z.object({
   error: z.object({
-    code: ApiErrorCodeSchema,
+    code: z.string(),
     message: z.string(),
     resetAt: z.string().optional(),
     decision: z.enum(['confirmed', 'cancelled']).optional(),
