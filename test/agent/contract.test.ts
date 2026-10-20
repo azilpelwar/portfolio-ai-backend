@@ -48,6 +48,21 @@ describe('contract (page 3)', () => {
     });
   });
 
+  describe('ApiErrorSchema error.code', () => {
+    it('accepts an unknown error.code (code stays z.string())', () => {
+      const parsed = ApiErrorSchema.parse({
+        error: {
+          code: 'SOME_FUTURE_CODE_NOT_IN_REFERENCE_LIST',
+          message: 'forward-compatible envelope',
+        },
+        requestId: 'req-unknown-code',
+      });
+      expect(parsed.error.code).toBe(
+        'SOME_FUTURE_CODE_NOT_IN_REFERENCE_LIST',
+      );
+    });
+  });
+
   describe('ACTION_ALREADY_DECIDED 409 shape (#26)', () => {
     it('parses with result null (original was cancelled)', () => {
       expect(
