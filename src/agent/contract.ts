@@ -2,9 +2,8 @@
  * Chat API contract types published for frontend copy.
  * Shapes that are published here must match Notion page 3 exactly.
  *
- * M0 publishes: request body, error envelope, ActionType, M0 stream events
- * (text_delta + done with stopReason including max_tokens). Full stream
- * event set / ChartPayload land in M2–M3.
+ * Publishes the page-3 request, error envelope, ActionType, ChartPayload,
+ * stream events, and POST /chat/confirm bodies.
  *
  * Source of truth: Notion page 3 — API Contract.
  */
@@ -60,12 +59,19 @@ export const DoneEventSchema = z.object({
 });
 export type DoneEvent = z.infer<typeof DoneEventSchema>;
 
-/** M0 stream events only; remaining page-3 event types land in M2/M3. */
-export const StreamEventSchema = z.discriminatedUnion('type', [
-  TextDeltaEventSchema,
-  DoneEventSchema,
+/**
+ * Stream `error.code` values (page 3). Open string on the event itself;
+ * this list is the reference, same pattern as `ApiErrorCodeSchema`.
+ * `TOOL_LIMIT` is also returned as a tool-result error so the model can
+ * answer with what it has (page 2); it is not only a terminal stream error.
+ */
+export const StreamErrorCodeSchema = z.enum([
+  'TURN_TIMEOUT',
+  'MODEL_ERROR',
+  'TOOL_LIMIT',
+  'INTERNAL',
 ]);
-export type StreamEvent = z.infer<typeof StreamEventSchema>;
+export type StreamErrorCode = z.infer<typeof StreamErrorCodeSchema>;
 
 export const DisplayCurrencySchema = z.enum(['USD', 'CAD', 'INR']);
 export type DisplayCurrency = z.infer<typeof DisplayCurrencySchema>;
@@ -209,3 +215,107 @@ export const ChartResponseSchema = z.object({
   chart: ChartPayloadSchema,
 });
 export type ChartResponse = z.infer<typeof ChartResponseSchema>;
+
+export const MetaEventSchema = z.object({
+  type: z.literal('meta'),
+  seq: SeqSchema,
+  conversationId: z.string().uuid(),
+  messageId: z.string(),
+  model: z.string(),
+});
+export type MetaEvent = z.infer<typeof MetaEventSchema>;
+
+export const ToolStartEventSchema = z.object({
+  type: z.literal('tool_start'),
+  seq: SeqSchema,
+  toolCallId: z.string(),
+  name: z.string(),
+  label: z.string(),
+});
+export type ToolStartEvent = z.infer<typeof ToolStartEventSchema>;
+
+export const ToolEndEventSchema = z.object({
+  type: z.literal('tool_end'),
+  seq: SeqSchema,
+  toolCallId: z.string(),
+  status: z.enum(['ok', 'error']),
+  ms: z.number().int().nonnegative(),
+});
+export type ToolEndEvent = z.infer<typeof ToolEndEventSchema>;
+
+export const ChartEventSchema = z.object({
+  type: z.literal('chart'),
+  seq: SeqSchema,
+  chart: ChartPayloadSchema,
+});
+export type ChartEvent = z.infer<typeof ChartEventSchema>;
+
+export const PendingActionEventSchema = z.object({
+  type: z.literal('pending_action'),
+  seq: SeqSchema,
+  pendingActionId: z.string().uuid(),
+  actionType: ActionTypeSchema,
+  summary: z.string(),
+  expiresAt: z.string(),
+});
+export type PendingActionEvent = z.infer<typeof PendingActionEventSchema>;
+
+export const HeartbeatEventSchema = z.object({
+  type: z.literal('heartbeat'),
+  seq: SeqSchema,
+});
+export type HeartbeatEvent = z.infer<typeof HeartbeatEventSchema>;
+
+export const UsageEventSchema = z.object({
+  type: z.literal('usage'),
+  seq: SeqSchema,
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative(),
+});
+export type UsageEvent = z.infer<typeof UsageEventSchema>;
+
+export const ErrorEventSchema = z.object({
+  type: z.literal('error'),
+  seq: SeqSchema,
+  code: z.string(),
+  message: z.string(),
+});
+export type ErrorEvent = z.infer<typeof ErrorEventSchema>;
+
+/** Page-3 NDJSON events. `seq` increases by 1 on every event. */
+export const StreamEventSchema = z.discriminatedUnion('type', [
+  MetaEventSchema,
+  TextDeltaEventSchema,
+  ToolStartEventSchema,
+  ToolEndEventSchema,
+  ChartEventSchema,
+  PendingActionEventSchema,
+  HeartbeatEventSchema,
+  UsageEventSchema,
+  ErrorEventSchema,
+  DoneEventSchema,
+]);
+export type StreamEvent = z.infer<typeof StreamEventSchema>;
+
+/** POST /chat/confirm body (page 3). */
+export const ConfirmRequestSchema = z
+  .object({
+    pendingActionId: z.string().uuid(),
+    decision: z.enum(['confirm', 'cancel']),
+  })
+  .strict();
+export type ConfirmRequest = z.infer<typeof ConfirmRequestSchema>;
+
+export const ConfirmStatusSchema = z.enum(['confirmed', 'cancelled']);
+export type ConfirmStatus = z.infer<typeof ConfirmStatusSchema>;
+
+/**
+ * 200 body. `result` is null when the decision was cancel (page 3 #26).
+ * A repeat of the same decision returns this object unchanged.
+ */
+export const ConfirmResponseSchema = z.object({
+  status: ConfirmStatusSchema,
+  result: ConfirmResultSchema.nullable(),
+});
+export type ConfirmResponse = z.infer<typeof ConfirmResponseSchema>;
