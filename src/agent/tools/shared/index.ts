@@ -20,3 +20,20 @@ export {
   type SymbolResolveOk,
   type SymbolResolveResult,
 } from './symbols.js';
+export {
+  DEFAULT_STATEMENT_TIMEOUT_MS,
+  runInReadOnlyTx,
+} from './readOnly.js';
+export {
+  HISTORY_RANGE_VALUES,
+  startDateForRange,
+  type HistoryRange,
+} from './range.js';
+export {
+  FOOTNOTE_COST_BASIS_UNAVAILABLE,
+  FOOTNOTE_NET_WORTH_SHARE_COUNTS,
+  NET_WORTH_SHARE_COUNT_CUTOFF,
+  roundDisplay,
+  roundDisplayOrNull,
+  toIsoDate,
+} from './footnotes.js';
