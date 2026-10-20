@@ -128,7 +128,7 @@ None for M6.
 
 ## M7 — knowledge base and hybrid transaction search
 
-- **Commits:** `e5b37cc` `feat(m7): pgvector knowledge base and hybrid transaction search` through `c80987c` `test(m7): knowledge drafts, hybrid search, and eval cases 17-20`.
+- **Commits:** `e5b37cc` through `dfc4af6` (`fix(m7): keep db-ci-setup CommonJS`). `scripts/package.json` made `db-ci-setup.js` an ES module; the ingest scripts are `.mts` instead.
 
 - **Migration `005_pgvector_search.sql`:** `vector` extension, `kb_documents`, `kb_chunks` (1,024 dims), `bank_transactions.description_tsv` plus a trigger, `description_embedding`. CI Postgres image is now `pgvector/pgvector:pg16` because `postgres:16` does not ship the extension.
 - **Corpus:** eight drafts in `kb/` (TFSA, RRSP, FHSA, NRE/NRO, net worth, profit and loss, day change, FX). Each file says draft — Ankur to approve. No tax advice and no contribution-limit numbers.
@@ -145,6 +145,27 @@ None for M6.
 ### Questions for Ankur
 
 None for M7.
+
+## M8 — long-term memory
+
+- **Commits:** `ab5dd43` `feat(m8): confirmable memories and GET/DELETE /memories` through `f0cdad3` `test(m8): memory caps, refusals, and eval cases 21-22`.
+- **Migration `006_user_memories.sql`:** `user_memories(id, user_id, text varchar(200), created_at)`. Re-ran cleanly on the throwaway database.
+- **Writes:** `propose_save_memory` / `propose_forget_memory` insert `pending_actions` only. `POST /chat/confirm` inserts or deletes. Newest 30 texts are prepended to the system prompt. No user id in that prompt.
+- **HTTP:** `GET /memories` → `{ items: [{ id, text, createdAt }] }`. `DELETE /memories/{id}` → 204. Missing or another user's id → 404 `MEMORY_NOT_FOUND`.
+- **Evals:** cases 21–22. Mock run 22/22 twice (`evals/results/2026-10-20.md`).
+- **Tests:** `propose_save_memory does not write until confirm`, `refuses health, account numbers, and other people with no pending row`, `enforces the 30-memory cap`, `forget removes one memory and another user gets 404`, `puts saved memories in the system prompt and not the user id`.
+- **No new npm dependency, SSM parameter, or env var.** New Lambda `memories` in `serverless.yml` (GET `/memories`, DELETE `/memories/{id}`), same authorizer, timeout 30. No IAM change.
+
+### Flagged for Ankur
+
+- Page 3 names the 204 and the list shape, not the 404 code. Missing and other-user deletes both return `MEMORY_NOT_FOUND`.
+- The refusal filter is a denylist: six or more digits, a fixed health-word list, and kinship words. It is not a classifier. A confirm payload that fails the denylist is marked executed with outcome `refused` and is not inserted. A confirm that would pass 30 rows (the propose path already refuses) is executed with outcome `limit_reached`, serialized with `pg_advisory_xact_lock`.
+- `propose_forget_memory` matches the exact text and deletes the newest row. The memory id is stored on the pending payload, not in the card summary.
+
+### Questions for Ankur
+
+None for M8.
+
 
 
 
