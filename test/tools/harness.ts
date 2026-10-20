@@ -2,6 +2,18 @@
  * Shared M2 tool-test harness: seed the disposable CI Postgres and assert
  * common invariants (user scoping, asOf, 50-row cap, invalid input).
  *
+ * ## Isolation contract
+ *
+ * - Cleanup deletes **only** harness-owned rows (`user_tools_a` /
+ *   `user_tools_b`, T*-prefixed / `BONLY` securities, `source='tools_seed'`
+ *   FX). It never touches real tickers other suites rely on.
+ * - **Read-only tool tests** (get_* / render_chart): call `seedToolsDb()` once
+ *   per file in `beforeAll`, and `closeToolsDb()` in `afterAll` (which runs
+ *   cleanup). Do not leave harness rows for later suites.
+ * - **Tests that write** (`propose_*` → `pending_actions`): either reseed in
+ *   `beforeEach` via `seedToolsDb()`, or run inside a transaction that is
+ *   rolled back. Do not rely on shared mutable state across files.
+ *
  * Gated like other DB tests: runs when CI=true or RUN_DB_SMOKE=1.
  */
 import fs from 'node:fs';
@@ -36,7 +48,66 @@ export const FX_GAP_LE_5_DATE = '2026-10-12';
 /** Date with a >5-day FX lookback gap (nearest USD→CAD is 2026-09-20). */
 export const FX_GAP_GT_5_DATE = '2026-09-28';
 
-const SEED_PATH = path.join(__dirname, '..', 'fixtures', 'tools_seed.sql');
+/**
+ * B-only seed markers. A tool result for user A must never contain any of
+ * these substrings (holdings/txns/watchlist often omit `user_id`).
+ */
+export const TOOLS_USER_B_MARKERS = [
+  'user_tools_b',
+  'BONLY',
+  'Beta Only Corp',
+  'Harness txn B',
+  'bt_tools_b_',
+  'ba_tools_b',
+  'Harness Bank B',
+  'B Portfolio',
+  'B watches',
+] as const;
+
+/**
+ * A-only seed markers for the reverse check `expectNoOtherUser(result, 'A')`.
+ */
+export const TOOLS_USER_A_MARKERS = [
+  'user_tools_a',
+  'TAAPL',
+  'TSHOP',
+  'TINFY',
+  'TVTI',
+  'TINEUNC',
+  'TFLAT',
+  'TNOPRICE',
+  'TORPHAN',
+  'Tools Apple Stand-in',
+  'Tools Shop Inc.',
+  'Tools Infy Stand-in',
+  'Tools Vanguard ETF',
+  'Unclassified India Co',
+  'Flat Gain Corp',
+  'No Price Yet Inc',
+  'Orphan Symbol Co',
+  'Harness txn A',
+  'bt_tools_a_',
+  'ba_tools_a',
+  'Harness Bank A',
+  'A Portfolio',
+  'A watches',
+] as const;
+
+/** Harness security symbols (for cleanup / seed sync assertions). */
+export const TOOLS_HARNESS_SYMBOLS = [
+  'TAAPL',
+  'TSHOP',
+  'TINFY',
+  'TVTI',
+  'TINEUNC',
+  'TFLAT',
+  'TNOPRICE',
+  'BONLY',
+] as const;
+
+const FIXTURES_DIR = path.join(__dirname, '..', 'fixtures');
+const SEED_PATH = path.join(FIXTURES_DIR, 'tools_seed.sql');
+const CLEANUP_PATH = path.join(FIXTURES_DIR, 'tools_cleanup.sql');
 
 export const shouldRunToolsDb =
   process.env.CI === 'true' || process.env.RUN_DB_SMOKE === '1';
@@ -64,8 +135,29 @@ export function getToolsClient(): Client {
 }
 
 /**
- * Connect (if needed), load `tools_seed.sql`, and cache conversation ids.
- * Idempotent: the seed deletes prior harness rows before inserting.
+ * Delete harness-owned rows only (see `tools_cleanup.sql`).
+ * Safe to call when no client is open (connects briefly) or on the shared client.
+ */
+export async function cleanupToolsDb(): Promise<void> {
+  const sql = fs.readFileSync(CLEANUP_PATH, 'utf8');
+  if (sharedClient) {
+    await sharedClient.query(sql);
+    conversationIds = null;
+    return;
+  }
+
+  const client = createClient();
+  await client.connect();
+  try {
+    await client.query(sql);
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Connect (if needed), clean prior harness rows, load `tools_seed.sql`, and
+ * cache conversation ids. Idempotent.
  */
 export async function seedToolsDb(): Promise<Client> {
   if (!sharedClient) {
@@ -73,6 +165,7 @@ export async function seedToolsDb(): Promise<Client> {
     await sharedClient.connect();
   }
 
+  await cleanupToolsDb();
   const sql = fs.readFileSync(SEED_PATH, 'utf8');
   await sharedClient.query(sql);
 
@@ -96,12 +189,18 @@ export async function seedToolsDb(): Promise<Client> {
   return sharedClient;
 }
 
-/** Close the shared client (call from afterAll). */
+/**
+ * Clean harness rows, then close the shared client (call from afterAll).
+ */
 export async function closeToolsDb(): Promise<void> {
   if (sharedClient) {
-    await sharedClient.end();
-    sharedClient = null;
-    conversationIds = null;
+    try {
+      await cleanupToolsDb();
+    } finally {
+      await sharedClient.end();
+      sharedClient = null;
+      conversationIds = null;
+    }
   }
 }
 
@@ -116,9 +215,7 @@ function asToolDb(client: Client): ToolDb {
  * Lightweight context for registry/input tests that do not hit the DB.
  * Still shaped like authorizer-built context — never from model input.
  */
-export function mockCtx(
-  overrides: Partial<ToolContext> = {},
-): ToolContext {
+export function mockCtx(overrides: Partial<ToolContext> = {}): ToolContext {
   return {
     userId: TOOLS_USER.A,
     conversationId: '00000000-0000-4000-8000-0000000000a1',
@@ -150,17 +247,22 @@ export function ctxFor(
   };
 }
 
+function markersFor(other: ToolsUserKey): readonly string[] {
+  return other === 'B' ? TOOLS_USER_B_MARKERS : TOOLS_USER_A_MARKERS;
+}
+
 /**
- * Assert the serialized result never contains the other user's id
- * (default: user B must not appear when querying as A).
+ * Assert the serialized result never contains any seed marker for `other`
+ * (default B). Catches cross-user leaks even when rows omit `user_id`.
  */
 export function expectNoOtherUser(
   result: unknown,
   other: ToolsUserKey = 'B',
 ): void {
-  const needle = TOOLS_USER[other];
   const blob = JSON.stringify(result);
-  expect(blob).not.toContain(needle);
+  const markers = markersFor(other);
+  const hits = markers.filter((m) => blob.includes(m));
+  expect(hits).toEqual([]);
 }
 
 /** Assert `asOf` is present and an ISO calendar date. */
@@ -198,12 +300,10 @@ export async function expectInvalidInput(
   },
   badInput: unknown,
 ): Promise<void> {
-  // Keep existing registry tools; only register if missing.
   if (!listTools().some((t) => t.name === tool.name)) {
     registerTool(tool as ToolDefinition);
   }
 
-  // Validation runs before the handler, so a mock ctx is enough.
   const result = await runTool(tool.name, badInput, mockCtx());
   expect(result).toEqual({
     error: {
@@ -215,8 +315,6 @@ export async function expectInvalidInput(
     (result as { error: { message: string } }).error.message.length,
   ).toBeGreaterThan(0);
 
-  // Avoid polluting other tests when the caller only needed a one-shot check
-  // and registered a disposable tool name starting with "__".
   if (tool.name.startsWith('__')) {
     clearTools();
   }

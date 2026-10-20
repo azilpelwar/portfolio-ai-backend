@@ -2,53 +2,14 @@
 -- M2 tool-test seed (fake data only). Loaded by test/tools/harness.ts after
 -- CI has applied schema.sql + migrations. Never run against a real database.
 --
+-- Symbols are harness-namespaced (T* / BONLY) so they never collide with
+-- market-data or other suite fixtures. Cleanup lives in tools_cleanup.sql.
+--
 -- Fixed calendar: as-of / newest price date = 2026-10-15.
 -- FX gaps (USD→CAD):
 --   ≤5 days: no rate on 2026-10-12; nearest earlier is 2026-10-10 (2 days).
 --   >5 days: no rate on 2026-09-28; nearest earlier is 2026-09-20 (8 days).
 -- =============================================================================
-
--- Wipe prior tool-seed rows so seedToolsDb() is idempotent on a disposable DB.
-DELETE FROM watchlist
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM bank_transactions
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM bank_accounts
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM holding_snapshots
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM portfolio_snapshots
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM holdings
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM pending_actions
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM messages
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM conversations
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM portfolios
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-DELETE FROM users
- WHERE user_id IN ('user_tools_a', 'user_tools_b');
-
--- Securities used only by this seed (stable symbols; delete then re-insert).
-DELETE FROM security_prices
- WHERE security_id IN (
-   SELECT id FROM securities
-    WHERE symbol IN (
-      'AAPL', 'SHOP', 'INFY', 'VTI', 'INEUNC', 'FLAT', 'NOPRICE', 'BONLY'
-    )
-      AND market IN ('US', 'CA', 'IN')
- );
-DELETE FROM securities
- WHERE symbol IN (
-   'AAPL', 'SHOP', 'INFY', 'VTI', 'INEUNC', 'FLAT', 'NOPRICE', 'BONLY'
- )
-   AND market IN ('US', 'CA', 'IN');
-
-DELETE FROM fx_rates
- WHERE source = 'tools_seed';
 
 -- -----------------------------------------------------------------------------
 -- Users A and B
@@ -66,41 +27,42 @@ INSERT INTO conversations (user_id, title) VALUES
   ('user_tools_b', 'Harness B');
 
 -- -----------------------------------------------------------------------------
--- Securities
---   SHOP on US + CA  → same symbol, two exchanges (AMBIGUOUS_SYMBOL case)
---   VTI               → ETF
---   INEUNC            → India (INE), sector stored as 'Unclassified'
---   NOPRICE           → security with no security_prices rows
---   FLAT              → used for cost-basis = price holding
+-- Securities (harness-only symbols)
+--   TSHOP on US + CA → same symbol, two exchanges (AMBIGUOUS_SYMBOL case)
+--   TVTI             → ETF
+--   TINEUNC          → India (INE) with fake ISIN, sector stored as 'Unclassified'
+--   TNOPRICE         → security with no security_prices rows
+--   TFLAT            → used for cost-basis = price holding
+--   BONLY            → user-B-only holding (scoping marker)
 -- -----------------------------------------------------------------------------
 INSERT INTO securities (
-  market, symbol, exchange, currency, name, sector, asset_type, country, classified_at
+  market, symbol, exchange, isin, currency, name, sector, asset_type, country, classified_at
 ) VALUES
-  ('US', 'AAPL',    'NASDAQ', 'USD', 'Apple Inc.',              'Information Technology', 'EQUITY', 'US', '2026-10-01T00:00:00Z'),
-  ('US', 'SHOP',    'NYSE',   'USD', 'Shopify Inc. (US)',       'Information Technology', 'EQUITY', 'US', '2026-10-01T00:00:00Z'),
-  ('CA', 'SHOP',    'TSX',    'CAD', 'Shopify Inc. (CA)',       'Information Technology', 'EQUITY', 'CA', '2026-10-01T00:00:00Z'),
-  ('IN', 'INFY',    'NSE',    'INR', 'Infosys Limited',         'Information Technology', 'EQUITY', 'IN', '2026-10-01T00:00:00Z'),
-  ('US', 'VTI',     'NYSE',   'USD', 'Vanguard Total Stock',    'Financials',             'ETF',    'US', '2026-10-01T00:00:00Z'),
-  ('IN', 'INEUNC',  'NSE',    'INR', 'Unclassified India Co',   'Unclassified',           'EQUITY', 'IN', '2026-10-01T00:00:00Z'),
-  ('US', 'FLAT',    'NYSE',   'USD', 'Flat Gain Corp',          'Industrials',            'EQUITY', 'US', '2026-10-01T00:00:00Z'),
-  ('US', 'NOPRICE', 'NYSE',   'USD', 'No Price Yet Inc',        'Materials',              'EQUITY', 'US', '2026-10-01T00:00:00Z'),
-  ('US', 'BONLY',   'NASDAQ', 'USD', 'Beta Only Corp',          'Energy',                 'EQUITY', 'US', '2026-10-01T00:00:00Z');
+  ('US', 'TAAPL',   'NASDAQ', NULL,           'USD', 'Tools Apple Stand-in',     'Information Technology', 'EQUITY', 'US', '2026-10-01T00:00:00Z'),
+  ('US', 'TSHOP',   'NYSE',   NULL,           'USD', 'Tools Shop Inc. (US)',     'Information Technology', 'EQUITY', 'US', '2026-10-01T00:00:00Z'),
+  ('CA', 'TSHOP',   'TSX',    NULL,           'CAD', 'Tools Shop Inc. (CA)',     'Information Technology', 'EQUITY', 'CA', '2026-10-01T00:00:00Z'),
+  ('IN', 'TINFY',   'NSE',    NULL,           'INR', 'Tools Infy Stand-in',      'Information Technology', 'EQUITY', 'IN', '2026-10-01T00:00:00Z'),
+  ('US', 'TVTI',    'NYSE',   NULL,           'USD', 'Tools Vanguard ETF',       'Financials',             'ETF',    'US', '2026-10-01T00:00:00Z'),
+  ('IN', 'TINEUNC', 'NSE',    'INETOOLS0001', 'INR', 'Unclassified India Co',    'Unclassified',           'EQUITY', 'IN', '2026-10-01T00:00:00Z'),
+  ('US', 'TFLAT',   'NYSE',   NULL,           'USD', 'Flat Gain Corp',           'Industrials',            'EQUITY', 'US', '2026-10-01T00:00:00Z'),
+  ('US', 'TNOPRICE','NYSE',   NULL,           'USD', 'No Price Yet Inc',         'Materials',              'EQUITY', 'US', '2026-10-01T00:00:00Z'),
+  ('US', 'BONLY',   'NASDAQ', NULL,           'USD', 'Beta Only Corp',           'Energy',                 'EQUITY', 'US', '2026-10-01T00:00:00Z');
 
--- Prices on as-of date 2026-10-15 (NOPRICE intentionally has none).
+-- Prices on as-of date 2026-10-15 (TNOPRICE intentionally has none).
 INSERT INTO security_prices (security_id, price_date, close, prev_close, source)
 SELECT s.id, d.price_date, d.close, d.prev_close, 'tools_seed'
 FROM securities s
 JOIN (
   VALUES
-    ('US', 'AAPL',  DATE '2026-10-15', 190.00::numeric, 188.00::numeric),
-    ('US', 'AAPL',  DATE '2026-10-14', 188.00::numeric, 187.00::numeric),
-    ('US', 'SHOP',  DATE '2026-10-15',  80.00::numeric,  79.00::numeric),
-    ('CA', 'SHOP',  DATE '2026-10-15', 110.00::numeric, 109.00::numeric),
-    ('IN', 'INFY',  DATE '2026-10-15',1500.00::numeric,1490.00::numeric),
-    ('US', 'VTI',   DATE '2026-10-15', 250.00::numeric, 249.00::numeric),
-    ('IN', 'INEUNC',DATE '2026-10-15', 100.00::numeric,  99.00::numeric),
-    ('US', 'FLAT',  DATE '2026-10-15',  50.00::numeric,  50.00::numeric),
-    ('US', 'BONLY', DATE '2026-10-15',  25.00::numeric,  24.00::numeric)
+    ('US', 'TAAPL',   DATE '2026-10-15', 190.00::numeric, 188.00::numeric),
+    ('US', 'TAAPL',   DATE '2026-10-14', 188.00::numeric, 187.00::numeric),
+    ('US', 'TSHOP',   DATE '2026-10-15',  80.00::numeric,  79.00::numeric),
+    ('CA', 'TSHOP',   DATE '2026-10-15', 110.00::numeric, 109.00::numeric),
+    ('IN', 'TINFY',   DATE '2026-10-15',1500.00::numeric,1490.00::numeric),
+    ('US', 'TVTI',    DATE '2026-10-15', 250.00::numeric, 249.00::numeric),
+    ('IN', 'TINEUNC', DATE '2026-10-15', 100.00::numeric,  99.00::numeric),
+    ('US', 'TFLAT',   DATE '2026-10-15',  50.00::numeric,  50.00::numeric),
+    ('US', 'BONLY',   DATE '2026-10-15',  25.00::numeric,  24.00::numeric)
 ) AS d(market, symbol, price_date, close, prev_close)
   ON s.market = d.market AND s.symbol = d.symbol;
 
@@ -112,31 +74,29 @@ FROM (
   GROUP BY security_id
 ) p
 WHERE s.id = p.security_id
-  AND s.symbol IN ('AAPL', 'SHOP', 'INFY', 'VTI', 'INEUNC', 'FLAT', 'BONLY');
+  AND s.symbol IN ('TAAPL', 'TSHOP', 'TINFY', 'TVTI', 'TINEUNC', 'TFLAT', 'BONLY');
 
 -- -----------------------------------------------------------------------------
 -- FX rates (USD-based + every pair among USD/CAD/INR on as-of)
--- Gaps documented above for USD→CAD.
+-- Gaps documented above for USD→CAD. source = 'tools_seed' for cleanup.
 -- -----------------------------------------------------------------------------
 INSERT INTO fx_rates (base, quote, rate_date, rate, source) VALUES
-  -- Continuous recent USD→CAD / USD→INR
   ('USD', 'CAD', '2026-10-15', 1.36000000, 'tools_seed'),
   ('USD', 'INR', '2026-10-15', 83.50000000, 'tools_seed'),
   ('USD', 'CAD', '2026-10-14', 1.35800000, 'tools_seed'),
   ('USD', 'INR', '2026-10-14', 83.40000000, 'tools_seed'),
   ('USD', 'CAD', '2026-10-13', 1.35700000, 'tools_seed'),
   ('USD', 'INR', '2026-10-13', 83.30000000, 'tools_seed'),
-  -- ≤5-day gap support: rate on 2026-10-10; no USD→CAD on 2026-10-11 or 2026-10-12
+  -- ≤5-day gap: rate on 2026-10-10; no USD→CAD on 2026-10-11 or 2026-10-12
   ('USD', 'CAD', '2026-10-10', 1.35000000, 'tools_seed'),
   ('USD', 'INR', '2026-10-10', 83.00000000, 'tools_seed'),
   ('USD', 'CAD', '2026-10-09', 1.34900000, 'tools_seed'),
   ('USD', 'INR', '2026-10-09', 82.90000000, 'tools_seed'),
-  -- >5-day gap support: last USD→CAD before 2026-09-28 is 2026-09-20 (8 days)
+  -- >5-day gap: last USD→CAD before 2026-09-28 is 2026-09-20 (8 days)
   ('USD', 'CAD', '2026-09-20', 1.34000000, 'tools_seed'),
   ('USD', 'INR', '2026-09-20', 82.00000000, 'tools_seed'),
   ('USD', 'CAD', '2026-09-19', 1.33900000, 'tools_seed'),
   ('USD', 'INR', '2026-09-19', 81.90000000, 'tools_seed'),
-  -- Reverse + cross pairs on as-of so every USD/CAD/INR pair exists
   ('CAD', 'USD', '2026-10-15', 0.73529412, 'tools_seed'),
   ('INR', 'USD', '2026-10-15', 0.01197605, 'tools_seed'),
   ('CAD', 'INR', '2026-10-15', 61.39705882, 'tools_seed'),
@@ -165,20 +125,13 @@ SELECT
 FROM portfolios p
 CROSS JOIN (
   VALUES
-    -- USD holding
-    ('AAPL',    'Apple Inc.',            10::numeric, 150.00::numeric, 190.00::numeric, 'USD', 'manual', 'US',   'AAPL'),
-    -- CAD holding (SHOP.TO / CA listing)
-    ('SHOP',    'Shopify Inc. (CA)',      20::numeric,  90.00::numeric, 110.00::numeric, 'CAD', 'manual', 'CA',   'SHOP'),
-    -- INR holding
-    ('INFY',    'Infosys Limited',        50::numeric,1200.00::numeric,1500.00::numeric, 'INR', 'manual', 'IN',   'INFY'),
-    -- ETF
-    ('VTI',     'Vanguard Total Stock',    5::numeric, 240.00::numeric, 250.00::numeric, 'USD', 'manual', 'US',   'VTI'),
-    -- INE row stored as sector 'Unclassified'
-    ('INEUNC',  'Unclassified India Co', 100::numeric,  80.00::numeric, 100.00::numeric, 'INR', 'manual', 'IN',   'INEUNC'),
-    -- cost basis = price → gain fields should be null (not 0)
-    ('FLAT',    'Flat Gain Corp',         10::numeric,  50.00::numeric,  50.00::numeric, 'USD', 'manual', 'US',   'FLAT'),
-    -- no price yet (current_price NULL; security has no security_prices)
-    ('NOPRICE', 'No Price Yet Inc',        8::numeric,  40.00::numeric, NULL::numeric,   'USD', 'manual', 'US',   'NOPRICE')
+    ('TAAPL',   'Tools Apple Stand-in',   10::numeric, 150.00::numeric, 190.00::numeric, 'USD', 'manual', 'US', 'TAAPL'),
+    ('TSHOP',   'Tools Shop Inc. (CA)',   20::numeric,  90.00::numeric, 110.00::numeric, 'CAD', 'manual', 'CA', 'TSHOP'),
+    ('TINFY',   'Tools Infy Stand-in',    50::numeric,1200.00::numeric,1500.00::numeric, 'INR', 'manual', 'IN', 'TINFY'),
+    ('TVTI',    'Tools Vanguard ETF',      5::numeric, 240.00::numeric, 250.00::numeric, 'USD', 'manual', 'US', 'TVTI'),
+    ('TINEUNC', 'Unclassified India Co', 100::numeric,  80.00::numeric, 100.00::numeric, 'INR', 'manual', 'IN', 'TINEUNC'),
+    ('TFLAT',   'Flat Gain Corp',         10::numeric,  50.00::numeric,  50.00::numeric, 'USD', 'manual', 'US', 'TFLAT'),
+    ('TNOPRICE','No Price Yet Inc',        8::numeric,  40.00::numeric, NULL::numeric,   'USD', 'manual', 'US', 'TNOPRICE')
 ) AS h(symbol, company_name, shares, average_price, current_price, currency, broker_source, market, sec_symbol)
 JOIN securities s ON s.market = h.market AND s.symbol = h.sec_symbol
 WHERE p.user_id = 'user_tools_a';
@@ -189,7 +142,7 @@ INSERT INTO holdings (
   currency, broker_source, security_id, total_invested, current_value
 )
 SELECT
-  'user_tools_a', p.id, 'ORPHAN', 'Orphan Symbol Co', 3, 10.00, 12.00,
+  'user_tools_a', p.id, 'TORPHAN', 'Orphan Symbol Co', 3, 10.00, 12.00,
   'USD', 'manual', NULL, 30.00, 36.00
 FROM portfolios p
 WHERE p.user_id = 'user_tools_a';
@@ -243,12 +196,12 @@ INSERT INTO bank_transactions (
 -- Watchlist
 -- -----------------------------------------------------------------------------
 INSERT INTO watchlist (user_id, security_id, note)
-SELECT 'user_tools_a', s.id, 'A watches AAPL'
-FROM securities s WHERE s.market = 'US' AND s.symbol = 'AAPL';
+SELECT 'user_tools_a', s.id, 'A watches TAAPL'
+FROM securities s WHERE s.market = 'US' AND s.symbol = 'TAAPL';
 
 INSERT INTO watchlist (user_id, security_id, note)
-SELECT 'user_tools_a', s.id, 'A watches VTI'
-FROM securities s WHERE s.market = 'US' AND s.symbol = 'VTI';
+SELECT 'user_tools_a', s.id, 'A watches TVTI'
+FROM securities s WHERE s.market = 'US' AND s.symbol = 'TVTI';
 
 INSERT INTO watchlist (user_id, security_id, note)
 SELECT 'user_tools_b', s.id, 'B watches BONLY'
