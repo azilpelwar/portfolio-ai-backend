@@ -96,12 +96,17 @@ export {
 } from './registerChartTools.js';
 export { renderChartTool, renderChartInput } from './render_chart.js';
 export { buildChart, chartPointCount } from '../charts/buildChart.js';
+export { registerSearchTools } from './registerSearchTools.js';
+export { searchKnowledgeTool } from './search_knowledge.js';
+export { searchTransactionsTool } from './search_transactions.js';
 
 import { registerChartTools } from './registerChartTools.js';
 import { registerReadTools } from './registerReadTools.js';
+import { registerSearchTools } from './registerSearchTools.js';
 import { registerTxnWatchlistTools } from './registerTxnWatchlistTools.js';
 
-// Production load path: register #33 / #34 / #35 tools when the package is imported.
+// Production load path: register tools when the package is imported.
 registerReadTools();
 registerTxnWatchlistTools();
 registerChartTools();
+registerSearchTools();

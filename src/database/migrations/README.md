@@ -24,6 +24,7 @@ Postgres container only — never against a real database).
 | 2 | `002_chat_agent.sql` | 002 | |
 | 3 | `003_sector_classification.sql` | 003 | |
 | 4 | `004_sector_override_check.sql` | 004 | |
+| 5 | `005_pgvector_search.sql` | 005 | |
 <!-- migration-apply-order:end -->
 
 ## How CI applies
