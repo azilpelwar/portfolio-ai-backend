@@ -166,6 +166,26 @@ None for M7.
 
 None for M8.
 
+## M9 — model router and prompt caching
+
+- **Commits:** `ab248d6` `feat(m9): Haiku/Sonnet router behind ROUTER_ENABLED` through `127ba94` `test(m9): router rules and mock comparison table`.
+- **Router:** off unless `ROUTER_ENABLED` is `true` or `1` (serverless default `false`). When on, Haiku answers plain questions. Sonnet is used when the message has why/compare/explain/impact/trend, two ticker-like symbols, or a date range plus USD/CAD/INR, or the previous assistant turn used Sonnet. The third model call in a turn, a tool error, and a Haiku `max_tokens` stop each switch the rest of that turn to Sonnet.
+- **Tests:** `model router` in `test/agent/router.test.ts`. Loop: `routes a plain question to Haiku and escalates on the third round`, `escalates to Sonnet after a tool error when the router is on`, `retries max_tokens on Sonnet once when the router is on`.
+- **Comparison:** `evals/results/router-comparison.md`. Mock run 2 is 22/22 for every mode, p50 0 ms, p95 1 ms, cost 0.021 USD. The mock does not call Bedrock, so the three modes match. Router stays off.
+- **Prompt caching:** skipped. `@aws-sdk/client-bedrock-runtime` 3.478.0 has no `cachePoint` field. No new dependency.
+- **Env:** `ROUTER_ENABLED` on the chat Lambda, default `false`. No new SSM parameter. No IAM change. No migration.
+
+### Flagged for Ankur
+
+- A Haiku `max_tokens` stop is not shown to the client as the cut-short note when the router retries on Sonnet. Text already streamed from Haiku stays in the NDJSON; the saved assistant message is Sonnet's reply.
+- The symbol detector is uppercase tokens of 2–5 letters. It will treat `USD` as a symbol. A date range is `1W`/`1M`/`3M`/`6M`/`1Y`, "last/this week|month|year", or an ISO date.
+- Live Haiku vs Sonnet vs router numbers are not in the table. Run `yarn eval` against dev three times before setting `ROUTER_ENABLED=true`.
+
+### Questions for Ankur
+
+None for M9.
+
+
 
 
 
