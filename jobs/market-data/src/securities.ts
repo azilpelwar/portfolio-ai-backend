@@ -1,5 +1,6 @@
-import type { DbPool } from './db.js';
+import type { DbPool, Queryable } from './db.js';
 import { log } from './logger.js';
+import type { SectorClassificationUpdate } from './sectors/types.js';
 import { isUnsupportedInstrument, mapHolding } from './symbols.js';
 import type { JobStats, Market, PricedSecurity } from './types.js';
 
@@ -240,4 +241,55 @@ export async function syncSecurities(
     symbolOverrides: row.symbol_overrides ?? {},
     firstPriceDate: row.first_price_date,
   }));
+}
+
+/**
+ * Upsert sector classification columns for one security.
+ * Never writes sector_override or asset_type_override (manual; never overwritten).
+ * Returns false in dry-run (no write) or when the row is missing.
+ */
+export async function applySectorClassification(
+  db: Queryable,
+  update: SectorClassificationUpdate,
+  dryRun: boolean,
+): Promise<boolean> {
+  if (dryRun) {
+    const existing = await db.query<{ id: number }>(
+      'SELECT id FROM securities WHERE id = $1',
+      [update.securityId],
+    );
+    return existing.rows.length > 0;
+  }
+
+  // sector_override and asset_type_override are intentionally absent from SET.
+  // Rule 1 (override set): only stamp classification metadata; leave asset_type/sector alone.
+  const result = update.skipAssetTypeWrite
+    ? await db.query(
+        `UPDATE securities
+         SET classification_source = $1,
+             classified_at = now(),
+             updated_at = now()
+         WHERE id = $2`,
+        [update.classificationSource, update.securityId],
+      )
+    : await db.query(
+        `UPDATE securities
+         SET asset_type = $1,
+             sector = $2,
+             industry = $3,
+             country = COALESCE($4, country),
+             classification_source = $5,
+             classified_at = now(),
+             updated_at = now()
+         WHERE id = $6`,
+        [
+          update.assetType,
+          update.sector,
+          update.industry,
+          update.country,
+          update.classificationSource,
+          update.securityId,
+        ],
+      );
+  return (result.rowCount ?? 0) > 0;
 }

@@ -1,12 +1,15 @@
+import type { ClassifyOptions, FetchSourcesOptions } from './sectors/types.js';
 import type { SnapshotOptions } from './snapshot/run.js';
 import type { Market, RunOptions } from './types.js';
 
 const USAGE =
-  'usage: sync | backfill --days N [--market IN|US|CA] [--symbols A,B] [--fx-only] [--prices-only] [--dry-run] | portfolio-snapshot [--force] [--dry-run]';
+  'usage: sync | backfill --days N [--market IN|US|CA] [--symbols A,B] [--fx-only] [--prices-only] [--dry-run] | portfolio-snapshot [--force] [--dry-run] | fetch-sources [--dry-run] | classify [--dry-run] [--mode all|unclassified]';
 
 export type ParsedArgs =
   | { ok: true; command: 'sync' | 'backfill'; options: RunOptions }
   | { ok: true; command: 'portfolio-snapshot'; options: SnapshotOptions }
+  | { ok: true; command: 'fetch-sources'; options: FetchSourcesOptions }
+  | { ok: true; command: 'classify'; options: ClassifyOptions }
   | { ok: false; message: string };
 
 function isMarket(value: string): value is Market {
@@ -17,6 +20,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const [command, ...rest] = argv;
   if (command === 'portfolio-snapshot') {
     return parseSnapshot(rest);
+  }
+  if (command === 'fetch-sources') {
+    return parseFetchSources(rest);
+  }
+  if (command === 'classify') {
+    return parseClassify(rest);
   }
   if (command !== 'sync' && command !== 'backfill') {
     return { ok: false, message: USAGE };
@@ -92,4 +101,49 @@ function parseSnapshot(rest: string[]): ParsedArgs {
     }
   }
   return { ok: true, command: 'portfolio-snapshot', options };
+}
+
+function parseFetchSources(rest: string[]): ParsedArgs {
+  const options: FetchSourcesOptions = { dryRun: false };
+  for (const flag of rest) {
+    switch (flag) {
+      case '--dry-run':
+        options.dryRun = true;
+        break;
+      default:
+        return { ok: false, message: `unknown argument ${flag}` };
+    }
+  }
+  return { ok: true, command: 'fetch-sources', options };
+}
+
+/**
+ * Sector classify CLI — reads S3 snapshots only (never live HTTP).
+ * Named separately from snapshot/classify.ts (price-status classification).
+ */
+function parseClassify(rest: string[]): ParsedArgs {
+  const options: ClassifyOptions = { dryRun: false, mode: 'all' };
+  for (let i = 0; i < rest.length; i += 1) {
+    const flag = rest[i];
+    switch (flag) {
+      case '--dry-run':
+        options.dryRun = true;
+        break;
+      case '--mode': {
+        const raw = rest[i + 1];
+        i += 1;
+        if (raw !== 'all' && raw !== 'unclassified') {
+          return { ok: false, message: '--mode must be all or unclassified' };
+        }
+        options.mode = raw;
+        break;
+      }
+      case '--unclassified-only':
+        options.mode = 'unclassified';
+        break;
+      default:
+        return { ok: false, message: `unknown argument ${flag ?? ''}` };
+    }
+  }
+  return { ok: true, command: 'classify', options };
 }

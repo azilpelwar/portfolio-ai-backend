@@ -1,20 +1,42 @@
 import { parseArgs } from './cli.js';
+import { loadConfig } from './config.js';
+import { createPool } from './db.js';
 import { log, safeError } from './logger.js';
 import { run } from './run.js';
+import { runFetchSources } from './sectors/fetch-sources.js';
+import { runSectorClassify } from './sectors/sector-classify.js';
 import { runPortfolioSnapshot } from './snapshot/run.js';
 
-const parsed = parseArgs(process.argv.slice(2));
-if (!parsed.ok) {
-  log('error', { event: 'cli', message: parsed.message });
-  process.exit(1);
+async function main(): Promise<number> {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (!parsed.ok) {
+    log('error', { event: 'cli', message: parsed.message });
+    return 1;
+  }
+
+  if (parsed.command === 'fetch-sources' || parsed.command === 'classify') {
+    const config = loadConfig(process.env);
+    const pool = createPool(config);
+    try {
+      if (parsed.command === 'fetch-sources') {
+        const { code } = await runFetchSources(pool, parsed.options);
+        return code;
+      }
+      const { code } = await runSectorClassify(pool, parsed.options);
+      return code;
+    } finally {
+      await pool.end();
+    }
+  }
+
+  if (parsed.command === 'portfolio-snapshot') {
+    return runPortfolioSnapshot(parsed.options);
+  }
+
+  return run(parsed.command, parsed.options);
 }
 
-const pending =
-  parsed.command === 'portfolio-snapshot'
-    ? runPortfolioSnapshot(parsed.options)
-    : run(parsed.command, parsed.options);
-
-pending
+main()
   .then((code) => {
     process.exit(code);
   })
