@@ -360,13 +360,15 @@ const ALLOCATION_SECTOR_EXPECTED = {
   it('holdings_bar sums lots that share security_id (no double count) [N32]', async () => {
     const client = getToolsClient();
     try {
-      // Second TAAPL lot, same security_id, different broker_source / raw symbol text.
+      // Second TAAPL lot, same security_id, different raw holdings.symbol.
+      // GROUP BY h.symbol would emit two bars (TAAPL and TAAPL.RAW).
+      // GROUP BY security_id emits one TAAPL bar whose value is the sum.
       await client.query(
         `INSERT INTO holdings (
            user_id, portfolio_id, symbol, company_name, shares, average_price,
            current_price, currency, broker_source, security_id, total_invested, current_value
          )
-         SELECT 'user_tools_a', p.id, 'TAAPL', 'Tools Apple lot 2', 5, 150, 190, 'USD',
+         SELECT 'user_tools_a', p.id, 'TAAPL.RAW', 'Tools Apple lot 2', 5, 150, 190, 'USD',
                 'manual_n32', s.id, 750, 950
            FROM portfolios p
            JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
@@ -374,6 +376,10 @@ const ALLOCATION_SECTOR_EXPECTED = {
       );
       const result = await render({ kind: 'holdings_bar' });
       const chart = ChartPayloadSchema.parse(result.chart);
+      const labels = chart.series.CAD!.map((p) => p.x);
+      expect(labels.filter((x) => x === 'TAAPL' || x === 'TAAPL.RAW')).toEqual([
+        'TAAPL',
+      ]);
       const taaplBars = chart.series.CAD!.filter((p) => p.x === 'TAAPL');
       expect(taaplBars).toHaveLength(1);
       // (10+5) × 190 × 1.36 = 3876
