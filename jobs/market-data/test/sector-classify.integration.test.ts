@@ -552,4 +552,40 @@ function mockS3(
     expect(report.otherSecurities.some((s) => s.id === id)).toBe(true);
     expect(report.skipped.some((s) => s.id === id)).toBe(false);
   });
+
+  it('never-classified INE missing from valid nse snapshot is EQUITY rule:3 Unclassified', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const fakeIsin = `INEORPH${suffix}`.slice(0, 12);
+    const symbol = `NEVIN${suffix}`;
+    const id = await seedSecurity({
+      market: 'IN',
+      symbol,
+      isin: fakeIsin,
+      name: 'Never Classified India Orphan Ltd',
+      sector: null,
+      asset_type: null,
+      classified_at: null,
+      country: 'IN',
+    });
+    // Valid NSE snapshot — neither symbol nor fake ISIN appears in nse_sample.csv.
+    const objects = new Map([
+      [
+        'sector-sources/nse/2026-10.csv',
+        { body: fixture('nse_sample.csv'), lastModified: new Date() },
+      ],
+    ]);
+
+    const { report } = await trackJobRuns(() =>
+      runSectorClassify(pool, { dryRun: false, mode: 'all' }, { s3: mockS3(objects), env }),
+    );
+
+    const after = await rowSnapshot(id);
+    expect(after.asset_type).toBe('EQUITY');
+    expect(after.classification_source).toBe('rule:3:isin_india');
+    expect(after.sector).toBe('Unclassified');
+    expect(after.classified_at).not.toBeNull();
+    expect(report.byRule['rule:3:isin_india']).toBeGreaterThanOrEqual(1);
+    expect(report.otherSecurities.some((s) => s.id === id)).toBe(false);
+    expect(report.skipped.some((s) => s.id === id)).toBe(false);
+  });
 });

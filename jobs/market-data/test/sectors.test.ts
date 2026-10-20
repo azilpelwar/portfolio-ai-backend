@@ -261,7 +261,7 @@ describe('asset-type rules 1–6', () => {
     expect(d.sector).toBe('Unclassified');
   });
 
-  it('rule 3 INE without snapshot ISIN hit falls through to OTHER', () => {
+  it('rule 3 INE without snapshot ISIN hit is still EQUITY (Unclassified sector)', () => {
     const d = decideAssetType(
       security({
         id: 81,
@@ -273,8 +273,8 @@ describe('asset-type rules 1–6', () => {
       emptyIndexes,
       () => null,
     );
-    expect(d.rule).toBe('rule:6:other');
-    expect(d.assetType).toBe('OTHER');
+    expect(d.rule).toBe('rule:3:isin_india');
+    expect(d.assetType).toBe('EQUITY');
     expect(d.sector).toBe('Unclassified');
   });
 

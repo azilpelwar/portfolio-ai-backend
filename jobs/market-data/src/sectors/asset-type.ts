@@ -124,32 +124,30 @@ export function decideAssetType(
     };
   }
 
-  // 3. India ISIN (INE EQUITY only when the ISIN appears in a stock snapshot;
-  // otherwise fall through — never-classified missing rows become rule 6 OTHER).
+  // 3. India ISIN
   const byIsin = indiaIsinAssetType(security);
-  if (byIsin === 'ETF' || byIsin === 'FUND') {
+  if (byIsin) {
+    let sector: string | null = null;
+    let industry: string | null = null;
+    let country: string | null = security.country;
+    if (byIsin === 'EQUITY' && security.isin) {
+      const hit = indexes.byIsin.get(security.isin.toUpperCase());
+      if (hit) {
+        const label = (hit.row.rawLabel ?? '').trim();
+        // Unmapped / empty → Unclassified (never guess).
+        sector = label ? mapSector(hit.source, label) ?? 'Unclassified' : 'Unclassified';
+        industry = hit.row.industry ?? null;
+        country = hit.row.country ?? country ?? 'IN';
+      }
+    }
     return {
       assetType: byIsin,
       rule: 'rule:3:isin_india',
-      sector: null,
-      industry: null,
-      country: security.country,
+      // EQUITY with no snapshot ISIN hit → Unclassified (still rule 3, never OTHER).
+      sector: byIsin === 'EQUITY' ? (sector ?? 'Unclassified') : null,
+      industry: byIsin === 'EQUITY' ? industry : null,
+      country,
     };
-  }
-  if (byIsin === 'EQUITY' && security.isin) {
-    const hit = indexes.byIsin.get(security.isin.toUpperCase());
-    if (hit) {
-      const label = (hit.row.rawLabel ?? '').trim();
-      // Unmapped / empty → Unclassified (never guess).
-      const sector = label ? mapSector(hit.source, label) ?? 'Unclassified' : 'Unclassified';
-      return {
-        assetType: 'EQUITY',
-        rule: 'rule:3:isin_india',
-        sector,
-        industry: hit.row.industry ?? null,
-        country: hit.row.country ?? security.country ?? 'IN',
-      };
-    }
   }
 
   // 4. approved stock list → EQUITY with sector
