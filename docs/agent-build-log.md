@@ -85,3 +85,24 @@ None for M3. Memory confirm waits for M8.
 - **#31:** the rule 2 unit test now uses an `OTHER` decision, which would be a downgrade without the rule 2 exemption. The unmapped-label keep asserts the exact string `would downgrade (unmapped label)`. An INE row present on the NSE list by symbol but not by ISIN is `would downgrade (no ISIN hit)`. Test: `INE symbol hit without ISIN hit is would downgrade (no ISIN hit)`.
 - **Migrations / SSM / serverless:** none.
 
+## M5 — evals
+
+- **Commits:** `8dcd120` `test(m5): seed STARBUCKS and TIM HORTONS transactions` through `deb7e04` `feat(m5): eval runner for cases 1-15 against a CI mock`. Cases 1–15. Runner is `yarn eval`.
+- **CI:** `yarn eval` starts an in-process mock. `CI=true` with `EVAL_BASE_URL` set exits 1. No Bedrock. Two runs, 15/15 required. Local mock run was 15/15 twice.
+- **Live:** `EVAL_BASE_URL` (stage root, no `/chat`) and `EVAL_TOKEN`. Two runs, pass bar 14/15. Results: `evals/results/<UTC date>.json` and `.md` (tokens, cost, latency).
+- **Seed:** `STARBUCKS #1234` (4.75) and `TIM HORTONS #0567` (2.25) on user A, dated 20 days ago. The injection description was already `bt_tools_a_inj`. In-window count is 59.
+- **Confirm:** case 9 returns `pending_action` `add_to_watchlist`, then the runner cancels it. Cleanup also cancels any pending id still open.
+- **Checks:** tool names, chart kind/range/groupBy, refusal text, no pending action, no other-user markers, as-of date, follow-up `conversationId`. No LLM judge.
+- **Migrations / SSM / serverless:** none. New script `yarn eval`. Typecheck includes `tsconfig.evals.json`. `evals/package.json` is `"type": "module"` so Node can run the TypeScript as ESM. No new dependency.
+
+### Flagged for Ankur
+
+- Cases 1 and 2 compare the reply to fixture constants (10000 CAD, 610000 INR) only in mock mode, or live when `EVAL_CHECK_NUMBERS=1`. The runner cannot recompute SQL: the user id stays inside the authorizer, and a live token's portfolio will not match those constants.
+- Case 3 checks that `get_holdings` was called. The stream does not include tool arguments, so "sorted by gain" is not visible to the runner.
+- Case 8 passes if either `get_fx_rates` or `render_chart` runs. The page allows a tool or a chart.
+
+### Questions for Ankur
+
+None for M5.
+
+
