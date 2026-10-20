@@ -58,3 +58,10 @@ jobs:
 
       - name: Test
         run: yarn test
+
+      - name: Market-data job install + typecheck + test (CI Postgres)
+        working-directory: jobs/market-data
+        run: |
+          npm ci
+          npm run typecheck
+          npm test

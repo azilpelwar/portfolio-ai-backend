@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "jest",
     "db:ci-setup": "node scripts/db-ci-setup.js",
+    "classify:fetch": "npm --prefix jobs/market-data run build && node jobs/market-data/dist/index.js fetch-sources",
     "deploy:dev": "yarn build && serverless deploy --stage dev",
     "deploy:prod": "yarn build && serverless deploy --stage prod",
     "local": "serverless offline start",

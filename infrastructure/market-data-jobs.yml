@@ -190,13 +190,37 @@ Resources:
                 Action: ssm:GetParameters
                 Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/*
 
-  # No identity policy. The jobs do not call AWS APIs. The role exists so ECS
-  # Exec or later API access can be granted without a task-definition shape change.
+  # Sector source snapshots for --fetch-sources / --classify (#21, #23).
+  # Bucket name decided in #20: capitalpulse-market-data-${AccountId}.
+  SectorSnapshotBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub capitalpulse-market-data-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireSectorSources
+            Status: Enabled
+            Prefix: sector-sources/
+            ExpirationInDays: 400
+
+  # Task role: S3 access limited to sector-sources/* on SectorSnapshotBucket.
+  # (Previously empty — jobs now call S3 for sector snapshots.)
   TaskRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: capitalpulse-jobs-task
-      Description: Empty task role for capitalpulse market-data jobs.
+      Description: Market-data jobs task role (S3 sector-sources read/write only).
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -204,6 +228,25 @@ Resources:
             Principal:
               Service: ecs-tasks.amazonaws.com
             Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SectorSnapshotS3
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SectorSourcesObjectRW
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub ${SectorSnapshotBucket.Arn}/sector-sources/*
+              - Sid: SectorSourcesList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt SectorSnapshotBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - sector-sources/*
 
   SyncTaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -305,6 +348,160 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: portfolio-snapshot
 
+  SectorFetchTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capitalpulse-sector-fetch-sources
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: market-data
+          Image: !Sub '${Repository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          Command:
+            - fetch-sources
+          StopTimeout: 30
+          Environment:
+            - Name: DB_HOST
+              Value: !Ref DbHost
+            - Name: DB_PORT
+              Value: !Sub '${DbPort}'
+            - Name: DB_NAME
+              Value: !Ref DbName
+            - Name: DB_USER
+              Value: !Ref DbUser
+            - Name: DB_SSL
+              Value: 'false'
+            - Name: DB_APPLICATION_NAME
+              Value: capitalpulse-sector-fetch
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: TZ
+              Value: America/Toronto
+            - Name: SECTOR_SNAPSHOT_BUCKET
+              Value: !Ref SectorSnapshotBucket
+          Secrets:
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/db-password
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: sector-fetch
+
+  SectorClassifyTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capitalpulse-sector-classify
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: market-data
+          Image: !Sub '${Repository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          Command:
+            - classify
+            - --mode
+            - all
+          StopTimeout: 30
+          Environment:
+            - Name: DB_HOST
+              Value: !Ref DbHost
+            - Name: DB_PORT
+              Value: !Sub '${DbPort}'
+            - Name: DB_NAME
+              Value: !Ref DbName
+            - Name: DB_USER
+              Value: !Ref DbUser
+            - Name: DB_SSL
+              Value: 'false'
+            - Name: DB_APPLICATION_NAME
+              Value: capitalpulse-sector-classify
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: TZ
+              Value: America/Toronto
+            - Name: SECTOR_SNAPSHOT_BUCKET
+              Value: !Ref SectorSnapshotBucket
+          Secrets:
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/db-password
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: sector-classify
+
+  SectorClassifyUnclassifiedTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capitalpulse-sector-classify-unclassified
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: market-data
+          Image: !Sub '${Repository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          Command:
+            - classify
+            - --mode
+            - unclassified
+          StopTimeout: 30
+          Environment:
+            - Name: DB_HOST
+              Value: !Ref DbHost
+            - Name: DB_PORT
+              Value: !Sub '${DbPort}'
+            - Name: DB_NAME
+              Value: !Ref DbName
+            - Name: DB_USER
+              Value: !Ref DbUser
+            - Name: DB_SSL
+              Value: 'false'
+            - Name: DB_APPLICATION_NAME
+              Value: capitalpulse-sector-classify-unclassified
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: TZ
+              Value: America/Toronto
+            - Name: SECTOR_SNAPSHOT_BUCKET
+              Value: !Ref SectorSnapshotBucket
+          Secrets:
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/capitalpulse/jobs/db-password
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: sector-classify-unclassified
+
   # -- Alerts ---------------------------------------------------------------
 
   AlertsTopic:
@@ -375,6 +572,9 @@ Resources:
                 Resource:
                   - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-market-data-sync:*
                   - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-portfolio-snapshot:*
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-sector-fetch-sources:*
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-sector-classify:*
+                  - !Sub arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/capitalpulse-sector-classify-unclassified:*
                 Condition:
                   ArnEquals:
                     ecs:cluster: !GetAtt Cluster.Arn
@@ -518,7 +718,7 @@ Resources:
                 },
                 "CheckSnapshotExit": {
                   "Type": "Choice",
-                  "Comment": "ExitCode is optional. A missing exit code, or any code other than 0, notifies. Exit 0 succeeds.",
+                  "Comment": "ExitCode is optional. A missing exit code, or any code other than 0, notifies. Exit 0 continues to unclassified sector classify.",
                   "Choices": [
                     {
                       "Not": {
@@ -530,10 +730,73 @@ Resources:
                     {
                       "Variable": "$.task.Containers[0].ExitCode",
                       "NumericEquals": 0,
-                      "Next": "Succeed"
+                      "Next": "PrepareSectorClassifyUnclassified"
                     }
                   ],
                   "Default": "NotifyFailure"
+                },
+                "PrepareSectorClassifyUnclassified": {
+                  "Type": "Pass",
+                  "Comment": "Classify only securities with classified_at IS NULL (first appearance). Failures here must not hide sync/snapshot success.",
+                  "Parameters": {
+                    "Step": "SectorClassifyUnclassified"
+                  },
+                  "Next": "SectorClassifyUnclassified"
+                },
+                "SectorClassifyUnclassified": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::ecs:runTask.sync",
+                  "Parameters": {
+                    "Cluster": "${ClusterArn}",
+                    "TaskDefinition": "${SectorClassifyUnclassifiedTaskDefinitionArn}",
+                    "LaunchType": "FARGATE",
+                    "NetworkConfiguration": {
+                      "AwsvpcConfiguration": {
+                        "Subnets": ${SubnetIdJson},
+                        "SecurityGroups": ["${TaskSecurityGroupId}"],
+                        "AssignPublicIp": "ENABLED"
+                      }
+                    }
+                  },
+                  "TimeoutSeconds": 900,
+                  "ResultPath": "$.task",
+                  "Catch": [
+                    {
+                      "ErrorEquals": ["States.ALL"],
+                      "ResultPath": "$.error",
+                      "Next": "NotifyClassifyFailureThenSucceed"
+                    }
+                  ],
+                  "Next": "CheckClassifyUnclassifiedExit"
+                },
+                "CheckClassifyUnclassifiedExit": {
+                  "Type": "Choice",
+                  "Comment": "Classify failure still emails via SNS, then Succeed so sync/snapshot remain the nightly result.",
+                  "Choices": [
+                    {
+                      "Not": {
+                        "Variable": "$.task.Containers[0].ExitCode",
+                        "IsPresent": true
+                      },
+                      "Next": "NotifyClassifyFailureThenSucceed"
+                    },
+                    {
+                      "Variable": "$.task.Containers[0].ExitCode",
+                      "NumericEquals": 0,
+                      "Next": "Succeed"
+                    }
+                  ],
+                  "Default": "NotifyClassifyFailureThenSucceed"
+                },
+                "NotifyClassifyFailureThenSucceed": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::sns:publish",
+                  "Parameters": {
+                    "TopicArn": "${AlertsTopicArn}",
+                    "Subject": "capitalpulse sector classify (unclassified) failed — sync/snapshot already succeeded",
+                    "Message.$": "States.Format('Failed step: {} | Execution: {} | sync and portfolio-snapshot already completed successfully | Check job_runs and CloudWatch log group /capitalpulse/market-data | Detail: {}', $.Step, $$.Execution.Id, States.JsonToString($))"
+                  },
+                  "Next": "Succeed"
                 },
                 "NotifyFailure": {
                   "Type": "Task",
@@ -558,6 +821,7 @@ Resources:
           - ClusterArn: !GetAtt Cluster.Arn
             SyncTaskDefinitionArn: !Ref SyncTaskDefinition
             SnapshotTaskDefinitionArn: !Ref SnapshotTaskDefinition
+            SectorClassifyUnclassifiedTaskDefinitionArn: !Ref SectorClassifyUnclassifiedTaskDefinition
             TaskSecurityGroupId: !GetAtt TaskSecurityGroup.GroupId
             AlertsTopicArn: !Ref AlertsTopic
             SubnetIdJson:
@@ -606,6 +870,191 @@ Resources:
       Target:
         Arn: !Ref StateMachine
         RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+
+  # Monthly sector: fetch-sources then classify (all). Same image; 3rd 06:00 UTC.
+  MonthlySectorStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: capitalpulse-monthly-sector-jobs
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt StateMachineRole.Arn
+      DefinitionString:
+        Fn::Sub:
+          - |-
+            {
+              "Comment": "Monthly sector refresh: fetch-sources then classify --mode all. Exit 0 continues; non-zero notifies.",
+              "StartAt": "PrepareSectorFetch",
+              "States": {
+                "PrepareSectorFetch": {
+                  "Type": "Pass",
+                  "Parameters": { "Step": "SectorFetchSources" },
+                  "Next": "SectorFetchSources"
+                },
+                "SectorFetchSources": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::ecs:runTask.sync",
+                  "Parameters": {
+                    "Cluster": "${ClusterArn}",
+                    "TaskDefinition": "${SectorFetchTaskDefinitionArn}",
+                    "LaunchType": "FARGATE",
+                    "NetworkConfiguration": {
+                      "AwsvpcConfiguration": {
+                        "Subnets": ${SubnetIdJson},
+                        "SecurityGroups": ["${TaskSecurityGroupId}"],
+                        "AssignPublicIp": "ENABLED"
+                      }
+                    }
+                  },
+                  "TimeoutSeconds": 1800,
+                  "ResultPath": "$.task",
+                  "Catch": [
+                    {
+                      "ErrorEquals": ["States.ALL"],
+                      "ResultPath": "$.error",
+                      "Next": "NotifyFailure"
+                    }
+                  ],
+                  "Next": "CheckFetchExit"
+                },
+                "CheckFetchExit": {
+                  "Type": "Choice",
+                  "Choices": [
+                    {
+                      "Not": {
+                        "Variable": "$.task.Containers[0].ExitCode",
+                        "IsPresent": true
+                      },
+                      "Next": "NotifyFailure"
+                    },
+                    {
+                      "Variable": "$.task.Containers[0].ExitCode",
+                      "NumericEquals": 0,
+                      "Next": "PrepareSectorClassify"
+                    }
+                  ],
+                  "Default": "NotifyFailure"
+                },
+                "PrepareSectorClassify": {
+                  "Type": "Pass",
+                  "Parameters": { "Step": "SectorClassifyAll" },
+                  "Next": "SectorClassifyAll"
+                },
+                "SectorClassifyAll": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::ecs:runTask.sync",
+                  "Parameters": {
+                    "Cluster": "${ClusterArn}",
+                    "TaskDefinition": "${SectorClassifyTaskDefinitionArn}",
+                    "LaunchType": "FARGATE",
+                    "NetworkConfiguration": {
+                      "AwsvpcConfiguration": {
+                        "Subnets": ${SubnetIdJson},
+                        "SecurityGroups": ["${TaskSecurityGroupId}"],
+                        "AssignPublicIp": "ENABLED"
+                      }
+                    }
+                  },
+                  "TimeoutSeconds": 1800,
+                  "ResultPath": "$.task",
+                  "Catch": [
+                    {
+                      "ErrorEquals": ["States.ALL"],
+                      "ResultPath": "$.error",
+                      "Next": "NotifyFailure"
+                    }
+                  ],
+                  "Next": "CheckClassifyExit"
+                },
+                "CheckClassifyExit": {
+                  "Type": "Choice",
+                  "Choices": [
+                    {
+                      "Not": {
+                        "Variable": "$.task.Containers[0].ExitCode",
+                        "IsPresent": true
+                      },
+                      "Next": "NotifyFailure"
+                    },
+                    {
+                      "Variable": "$.task.Containers[0].ExitCode",
+                      "NumericEquals": 0,
+                      "Next": "Succeed"
+                    }
+                  ],
+                  "Default": "NotifyFailure"
+                },
+                "NotifyFailure": {
+                  "Type": "Task",
+                  "Resource": "arn:aws:states:::sns:publish",
+                  "Parameters": {
+                    "TopicArn": "${AlertsTopicArn}",
+                    "Subject": "capitalpulse monthly sector jobs failed",
+                    "Message.$": "States.Format('Failed step: {} | Execution: {} | Check job_runs and CloudWatch log group /capitalpulse/market-data | Detail: {}', $.Step, $$.Execution.Id, States.JsonToString($))"
+                  },
+                  "Next": "Failed"
+                },
+                "Failed": {
+                  "Type": "Fail",
+                  "Error": "MonthlySectorJobsFailed",
+                  "Cause": "Check job_runs and CloudWatch log group /capitalpulse/market-data"
+                },
+                "Succeed": {
+                  "Type": "Succeed"
+                }
+              }
+            }
+          - ClusterArn: !GetAtt Cluster.Arn
+            SectorFetchTaskDefinitionArn: !Ref SectorFetchTaskDefinition
+            SectorClassifyTaskDefinitionArn: !Ref SectorClassifyTaskDefinition
+            TaskSecurityGroupId: !GetAtt TaskSecurityGroup.GroupId
+            AlertsTopicArn: !Ref AlertsTopic
+            SubnetIdJson:
+              Fn::Sub:
+                - '["${Joined}"]'
+                - Joined:
+                    Fn::Join:
+                      - '", "'
+                      - Ref: SubnetIds
+
+  SchedulerRoleMonthly:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: capitalpulse-monthly-sector-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: StartMonthlySectorJobs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref MonthlySectorStateMachine
+
+  MonthlySectorSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: capitalpulse-monthly-sector-jobs
+      Description: 3rd of each month 06:00 UTC — fetch-sources then classify (all).
+      ScheduleExpression: cron(0 6 3 * ? *)
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: !Ref ScheduleState
+      Target:
+        Arn: !Ref MonthlySectorStateMachine
+        RoleArn: !GetAtt SchedulerRoleMonthly.Arn
         Input: '{}'
         RetryPolicy:
           MaximumRetryAttempts: 0
@@ -674,6 +1123,18 @@ Outputs:
   SnapshotTaskDefinitionArn:
     Description: Portfolio snapshot task definition ARN, including the revision this deploy registered.
     Value: !Ref SnapshotTaskDefinition
+
+  SectorSnapshotBucketName:
+    Description: S3 bucket for sector-sources/<source>/<YYYY-MM>.<ext> snapshots (Retain).
+    Value: !Ref SectorSnapshotBucket
+
+  MonthlySectorStateMachineArn:
+    Description: Monthly fetch-sources then classify state machine ARN.
+    Value: !Ref MonthlySectorStateMachine
+
+  SectorFetchTaskDefinitionArn:
+    Description: Sector fetch-sources task definition ARN.
+    Value: !Ref SectorFetchTaskDefinition
 
   TaskSecurityGroupId:
     Description: Task security group. Use this in one-off run-task network configuration.

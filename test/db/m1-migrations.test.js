@@ -255,5 +255,56 @@ function createClient() {
       const result = await client.query(`SELECT effective_sector($1) AS s`, [id]);
       expect(result.rows[0].s).toBe('ETF / Fund');
     });
+
+    it("asset_type_override EQUITY on ETF uses normal sector path (not 'ETF / Fund')", async () => {
+      const id = await seedSecurity('EFF_ATO_EQ', {
+        sector: 'Financials',
+        sector_override: 'Energy',
+        asset_type: 'ETF',
+        asset_type_override: 'EQUITY',
+      });
+      const result = await client.query(`SELECT effective_sector($1) AS s`, [id]);
+      expect(result.rows[0].s).toBe('Energy');
+    });
+
+    it("asset_type_override FUND alone returns 'ETF / Fund'", async () => {
+      const id = await seedSecurity('EFF_ATO_FUND', {
+        sector: 'Information Technology',
+        sector_override: 'Materials',
+        asset_type: 'EQUITY',
+        asset_type_override: 'FUND',
+      });
+      const result = await client.query(`SELECT effective_sector($1) AS s`, [id]);
+      expect(result.rows[0].s).toBe('ETF / Fund');
+    });
+
+    it('rejects invalid sector_override; NULL remains allowed', async () => {
+      await expect(
+        seedSecurity('SOV_BAD', {
+          sector: 'Financials',
+          sector_override: 'Not A Real Sector',
+        }),
+      ).rejects.toThrow(/chk_securities_sector_override|sector_override|check/i);
+
+      const id = await seedSecurity('SOV_NULL', {
+        sector: 'Financials',
+        sector_override: null,
+      });
+      const result = await client.query(
+        `SELECT sector_override, effective_sector($1) AS s FROM securities WHERE id = $1`,
+        [id],
+      );
+      expect(result.rows[0].sector_override).toBeNull();
+      expect(result.rows[0].s).toBe('Financials');
+
+      const idOk = await seedSecurity('SOV_OK', {
+        sector: 'Financials',
+        sector_override: 'Health Care',
+      });
+      const ok = await client.query(`SELECT sector_override FROM securities WHERE id = $1`, [
+        idOk,
+      ]);
+      expect(ok.rows[0].sector_override).toBe('Health Care');
+    });
   });
 });

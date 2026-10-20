@@ -8,7 +8,7 @@ applied on the live database).
 
 ## Upcoming (not in this list yet)
 
-- **Phase 1.5:** starts at `004_`
+- **Phase 1.5:** starts at `005_`
 
 Ankur fills the **Date applied to dev** column when a migration is applied to the
 dev database. CI uses this table as the sole ordered source of files to apply
@@ -23,6 +23,7 @@ Postgres container only — never against a real database).
 | 1 | `market_data_migration.sql` | 001 | |
 | 2 | `002_chat_agent.sql` | 002 | |
 | 3 | `003_sector_classification.sql` | 003 | |
+| 4 | `004_sector_override_check.sql` | 004 | |
 <!-- migration-apply-order:end -->
 
 ## How CI applies
