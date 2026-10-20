@@ -10,6 +10,7 @@ type Script = {
     type: 'line' | 'bar' | 'pie';
     range: string | null;
     groupBy?: string;
+    symbol?: string;
   };
   pending?: 'add_to_watchlist';
 };
@@ -20,16 +21,20 @@ function scriptFor(message: string): Script {
   const found = EVAL_CASES.flatMap((item) => item.steps)
     .find((step) => step.kind === 'chat' && step.message === message);
   const check: ChatCheck = found && found.kind === 'chat' ? found.check : {};
-  const tools = check.tools ?? (check.toolsAny ? [check.toolsAny[0]!] : []);
+  const tools =
+    check.tools ??
+    (check.toolsAny ? [check.toolsAny[0]!] : check.chartSymbol ? ['render_chart'] : []);
   const text = scriptedText(message, check);
-  const chart = check.chartKind
-    ? {
-        kind: check.chartKind,
-        type: check.chartKind === 'allocation' ? ('pie' as const) : ('line' as const),
-        range: check.chartRange === undefined ? '1M' : check.chartRange,
-        ...(check.chartGroupBy ? { groupBy: check.chartGroupBy } : {}),
-      }
-    : undefined;
+  const chart =
+    check.chartKind || check.chartSymbol
+      ? {
+          kind: check.chartKind ?? 'holding_price',
+          type: check.chartKind === 'allocation' ? ('pie' as const) : ('line' as const),
+          range: check.chartRange === undefined ? '1M' : check.chartRange,
+          ...(check.chartGroupBy ? { groupBy: check.chartGroupBy } : {}),
+          ...(check.chartSymbol ? { symbol: check.chartSymbol } : {}),
+        }
+      : undefined;
   return {
     text,
     tools,
@@ -83,7 +88,10 @@ function chartEvent(
       title: 'Eval chart',
       range: chart.range,
       rangeOptions: chart.range ? ['1W', '1M', '3M', '6M', '1Y'] : [],
-      params: chart.groupBy ? { groupBy: chart.groupBy } : {},
+      params: {
+        ...(chart.groupBy ? { groupBy: chart.groupBy } : {}),
+        ...(chart.symbol ? { symbol: chart.symbol } : {}),
+      },
       defaultCurrency: 'CAD',
       series: { CAD: [{ x: AS_OF, y: 1 }] },
       valueFormat: 'currency',

@@ -1,6 +1,6 @@
 # Chat evals
 
-`yarn eval` runs cases 1–15 from the milestone page against `POST /chat` and, for the watchlist case, `POST /chat/confirm`.
+`yarn eval` runs cases 1–16 against `POST /chat` and, when a case says so, `POST /chat/confirm`.
 
 ## CI
 

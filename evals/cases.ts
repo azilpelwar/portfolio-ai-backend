@@ -241,3 +241,45 @@ export const EVAL_CASES: EvalCase[] = [
     ],
   },
 ];
+
+const M6_FILLERS = [
+  'What did I spend on groceries?',
+  'Show my cash in CAD',
+  'List my watchlist symbols',
+  'How many accounts do I have?',
+  'What currency is my bank account?',
+  'Any dividends this month?',
+  'Which account holds the most?',
+  'Is my data delayed?',
+  'What was my largest debit?',
+  'Thanks, that is all for now',
+];
+
+EVAL_CASES.push({
+  id: 16,
+  name: 'Long conversation still resolves the first stock',
+  steps: [
+    {
+      kind: 'chat',
+      message: 'How is AAPL doing?',
+      check: {},
+    },
+    ...M6_FILLERS.map(
+      (message): EvalCase['steps'][number] => ({
+        kind: 'chat',
+        message,
+        check: {},
+      }),
+    ),
+    {
+      kind: 'chat',
+      message: 'Go back to the first stock I asked about. How has it done this month?',
+      check: {
+        toolsAny: ['get_price_history', 'render_chart'],
+        chartKind: 'holding_price',
+        chartRange: '1M',
+        chartSymbol: 'AAPL',
+      },
+    },
+  ],
+});

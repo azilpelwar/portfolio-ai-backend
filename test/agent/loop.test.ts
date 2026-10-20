@@ -66,6 +66,23 @@ class ScriptedBedrock implements BedrockClient {
       yield event;
     }
   }
+
+  readonly summaries: string[] = [];
+
+  async complete(input: {
+    modelId: string;
+    system: string;
+    userText: string;
+    maxTokens: number;
+    signal: AbortSignal;
+  }): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
+    this.summaries.push(input.userText);
+    return {
+      text: 'Summary mentions AAPL.',
+      inputTokens: 40,
+      outputTokens: 12,
+    };
+  }
 }
 
 function textTurn(text: string): ModelEvent[] {
@@ -718,5 +735,65 @@ const logs: string[] = [];
     expect(encoded).toContain('How is TAAPL doing?');
     expect(encoded).toContain('TAAPL is flat.');
     expect(encoded).toContain('and in INR?');
+  });
+
+  it('summarizes messages older than the last 20 and bills Haiku [test]', async () => {
+    const client = getToolsClient();
+    const created = await client.query(
+      `INSERT INTO conversations (user_id, title)
+       VALUES ($1, 'summary fixture')
+       RETURNING id::text AS id`,
+      [TOOLS_USER.A],
+    );
+    const conversationId = created.rows[0]!.id as string;
+    try {
+      for (let i = 0; i < 11; i += 1) {
+        const userText = i === 0 ? 'How is AAPL doing?' : `filler-topic-${i}`;
+        await client.query(
+          `INSERT INTO messages (conversation_id, user_id, role, content)
+           VALUES ($1::uuid, $2, 'user', $3::jsonb),
+                  ($1::uuid, $2, 'assistant', $4::jsonb)`,
+          [
+            conversationId,
+            TOOLS_USER.A,
+            JSON.stringify([{ text: userText }]),
+            JSON.stringify([{ text: `ack-${i}` }]),
+          ],
+        );
+      }
+      const bedrock = new ScriptedBedrock([textTurn('AAPL this month is flat.')]);
+      setBedrockClientForTests(bedrock);
+      const { status, events } = await chat(
+        { message: 'Go back to the first stock I asked about.', conversationId },
+      );
+      expect(status).toBe(200);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      expect(bedrock.summaries[0]).toContain('How is AAPL doing?');
+      const encoded = JSON.stringify(bedrock.calls[0]?.messages);
+      expect(encoded).toContain('Summary of earlier messages:');
+      expect(encoded).toContain('Summary mentions AAPL.');
+      expect(encoded).not.toContain('How is AAPL doing?');
+      const saved = await client.query(
+        `SELECT summary, summary_upto_message_id
+           FROM conversations
+          WHERE id = $1::uuid AND user_id = $2`,
+        [conversationId, TOOLS_USER.A],
+      );
+      expect(saved.rows[0]?.summary).toBe('Summary mentions AAPL.');
+      const cost = await client.query(
+        `SELECT model_id, cost_usd::float AS cost_usd
+           FROM messages
+          WHERE conversation_id = $1::uuid
+            AND role = 'system'
+            AND content ? 'summaryCost'`,
+        [conversationId],
+      );
+      expect(cost.rows[0]?.model_id).toContain('haiku');
+      expect(Number(cost.rows[0]?.cost_usd)).toBeGreaterThan(0);
+    } finally {
+      await client.query(`DELETE FROM conversations WHERE id = $1::uuid`, [
+        conversationId,
+      ]);
+    }
   });
 });

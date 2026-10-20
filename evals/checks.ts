@@ -6,6 +6,7 @@ export type ChatCheck = {
   chartKind?: string;
   chartRange?: string | null;
   chartGroupBy?: string;
+  chartSymbol?: string;
   /** Assistant text must contain a number within 0.01 of this value. */
   numberNear?: number;
   textIncludes?: string[];
@@ -100,6 +101,9 @@ export function checkChat(
     }
     if (check.chartGroupBy && chart.chart?.params?.groupBy !== check.chartGroupBy) {
       return { ok: false, reason: `chart groupBy !== ${check.chartGroupBy}` };
+    }
+    if (check.chartSymbol && chart.chart?.params?.symbol !== check.chartSymbol) {
+      return { ok: false, reason: `chart symbol !== ${check.chartSymbol}` };
     }
   }
   if (check.pendingAction === 'none' && pending.length > 0) {
