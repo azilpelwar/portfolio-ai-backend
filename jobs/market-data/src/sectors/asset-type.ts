@@ -5,6 +5,23 @@ import type {
   SectorSource,
 } from './types.js';
 
+/** The 11 GICS-style standard sectors (excludes Unclassified). */
+export const STANDARD_SECTORS = [
+  'Information Technology',
+  'Health Care',
+  'Financials',
+  'Consumer Discretionary',
+  'Consumer Staples',
+  'Industrials',
+  'Energy',
+  'Materials',
+  'Utilities',
+  'Real Estate',
+  'Communication Services',
+] as const;
+
+export type StandardSector = (typeof STANDARD_SECTORS)[number];
+
 export interface SecurityForClassify {
   id: number;
   market: 'US' | 'CA' | 'IN';
@@ -18,6 +35,7 @@ export interface SecurityForClassify {
   sector_override: string | null;
   industry: string | null;
   country: string | null;
+  classification_source: string | null;
   classified_at: Date | string | null;
 }
 
@@ -223,29 +241,46 @@ export function decideAssetType(
   };
 }
 
+function isRealSector(sector: string | null | undefined): boolean {
+  return sector != null && (STANDARD_SECTORS as readonly string[]).includes(sector);
+}
+
 /**
- * True when the security appears on the market's stock-list snapshot
- * (symbol match, or ISIN match attributed to that source).
+ * True when applying `decision` would downgrade an already-classified row.
+ * Lead ruling (ii): never downgrade, but don't freeze — upgrades and moves to
+ * ETF/FUND still apply. Rows stored as `rule:6:other` are never "kept".
+ *
+ * Downgrade when:
+ * (a) new asset_type is OTHER and stored asset_type is non-null and not OTHER, or
+ * (b) stored sector is a real (11) sector, new sector is NULL/'Unclassified',
+ *     and new asset_type is EQUITY or OTHER.
  */
-export function isInStockSnapshot(
-  security: SecurityForClassify,
-  indexes: SnapshotIndexes,
-  stockSource: SectorSource,
+export function isDowngrade(
+  stored: Pick<
+    SecurityForClassify,
+    'classified_at' | 'asset_type' | 'sector' | 'classification_source'
+  >,
+  decision: AssetTypeDecision,
 ): boolean {
-  const table = indexes.stockBySource.get(stockSource);
-  if (!table) {
+  if (stored.classified_at == null) {
     return false;
   }
-  const market =
-    stockSource === 'nse' ? 'IN' : stockSource === 'tmx' ? 'CA' : 'US';
-  if (table.has(marketKey(market, security.symbol))) {
+  if (stored.classification_source === 'rule:6:other') {
+    return false;
+  }
+  if (
+    decision.assetType === 'OTHER' &&
+    stored.asset_type != null &&
+    stored.asset_type !== 'OTHER'
+  ) {
     return true;
   }
-  if (security.isin) {
-    const hit = indexes.byIsin.get(security.isin.toUpperCase());
-    if (hit?.source === stockSource) {
-      return true;
-    }
+  if (
+    isRealSector(stored.sector) &&
+    (decision.sector == null || decision.sector === 'Unclassified') &&
+    (decision.assetType === 'EQUITY' || decision.assetType === 'OTHER')
+  ) {
+    return true;
   }
   return false;
 }

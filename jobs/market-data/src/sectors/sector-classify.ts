@@ -6,7 +6,7 @@ import { applySectorClassification } from '../securities.js';
 import {
   buildSnapshotIndexes,
   decideAssetType,
-  isInStockSnapshot,
+  isDowngrade,
   nameTypeSuggestion,
   type SecurityForClassify,
 } from './asset-type.js';
@@ -143,11 +143,11 @@ function emptySourceStats(
  * UPDATE (sector / classification_source / classified_at unchanged). Never
  * falls those rows to OTHER. Other sources still run.
  *
- * Valid snapshot (status ok) but security absent from it: if already classified
- * (`classified_at` NOT NULL), keep the row byte-identical and report skipped with
- * reason "not in snapshot". Never-classified rows still fall to OTHER (rule 6).
- *
- * Dry-run: report to stdout/logs only — no securities writes and no job_runs row.
+ * When the stock source is ok: always run rules 1–6. If the row is already
+ * classified and `isDowngrade` says the new decision would wipe a real
+ * asset_type/sector, keep the stored row byte-identical and report skipped with
+ * reason "not in snapshot". Upgrades and ETF/FUND reclassifications still apply.
+ * Dry-run makes the same keep-or-write decision (no DB writes).
  */
 export async function runSectorClassify(
   pool: DbPool,
@@ -239,13 +239,13 @@ export async function runSectorClassify(
       options.mode === 'unclassified'
         ? `SELECT id, market, symbol, exchange, isin, name,
                   asset_type, asset_type_override, sector, sector_override,
-                  industry, country, classified_at
+                  industry, country, classification_source, classified_at
            FROM securities
            WHERE classified_at IS NULL
            ORDER BY id`
         : `SELECT id, market, symbol, exchange, isin, name,
                   asset_type, asset_type_override, sector, sector_override,
-                  industry, country, classified_at
+                  industry, country, classification_source, classified_at
            FROM securities
            ORDER BY id`,
     );
@@ -285,11 +285,12 @@ export async function runSectorClassify(
         continue;
       }
 
-      // Valid snapshot but security missing from it: keep already-classified rows.
-      if (
-        !isInStockSnapshot(security, indexes, stockSource) &&
-        security.classified_at != null
-      ) {
+      const decision = decideAssetType(security, indexes, (src, raw) =>
+        mapSector(sectorMap, src, raw),
+      );
+
+      // Never downgrade an already-classified row; upgrades / ETF/FUND still apply.
+      if (isDowngrade(security, decision)) {
         const reason = 'not in snapshot';
         report.skipped.push({
           id: security.id,
@@ -310,9 +311,6 @@ export async function runSectorClassify(
         continue;
       }
 
-      const decision = decideAssetType(security, indexes, (src, raw) =>
-        mapSector(sectorMap, src, raw),
-      );
       report.byRule[decision.rule] = (report.byRule[decision.rule] ?? 0) + 1;
       sourceStats.matched += 1;
       sourceStats.byRule[decision.rule] = (sourceStats.byRule[decision.rule] ?? 0) + 1;
