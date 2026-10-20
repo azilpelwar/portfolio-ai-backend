@@ -289,10 +289,10 @@ async function fetchTmxFromBuffer(input: {
     ? [onlySource]
     : ['tmx', 'tmx_etp'];
 
-  let validated: ReturnType<typeof validateTmxWorkbook> | null = null;
+  let validated: Awaited<ReturnType<typeof validateTmxWorkbook>> | null = null;
   let validationError: string | null = null;
   try {
-    validated = validateTmxWorkbook(buffer);
+    validated = await validateTmxWorkbook(buffer);
   } catch (err) {
     validationError = safeError(err);
     log('error', {

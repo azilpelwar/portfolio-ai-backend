@@ -338,28 +338,28 @@ describe('TMX discovery + workbook validation (fixtures only)', () => {
     ).toThrow(/no spreadsheet link matched/i);
   });
 
-  it('validation passes on a good sheet (≥1000 rows)', () => {
-    const v = validateTmxWorkbook(fixtureBuf('tmx_good.xlsx'));
+  it('validation passes on a good sheet (≥1000 rows)', async () => {
+    const v = await validateTmxWorkbook(fixtureBuf('tmx_good.xlsx'));
     expect(v.sheet.sheetName).toMatch(/^TSX Issuers /i);
     expect(v.equitiesRowCount).toBeGreaterThan(0);
     expect(v.etpRowCount).toBeGreaterThan(0);
     expect(v.equitiesCsv).toContain('Company Name,Symbol,Exchange,Sector');
   });
 
-  it('validation fails on the wrong sheet name', () => {
-    expect(() => validateTmxWorkbook(fixtureBuf('tmx_wrong_sheet.xlsx'))).toThrow(
+  it('validation fails on the wrong sheet name', async () => {
+    await expect(validateTmxWorkbook(fixtureBuf('tmx_wrong_sheet.xlsx'))).rejects.toThrow(
       /expected sheet matching/i,
     );
   });
 
-  it('validation fails on a missing header', () => {
-    expect(() => validateTmxWorkbook(fixtureBuf('tmx_missing_header.xlsx'))).toThrow(
+  it('validation fails on a missing header', async () => {
+    await expect(validateTmxWorkbook(fixtureBuf('tmx_missing_header.xlsx'))).rejects.toThrow(
       /missing required headers/i,
     );
   });
 
-  it('validation fails when fewer than 1000 data rows', () => {
-    expect(() => validateTmxWorkbook(fixtureBuf('tmx_few_rows.xlsx'))).toThrow(
+  it('validation fails when fewer than 1000 data rows', async () => {
+    await expect(validateTmxWorkbook(fixtureBuf('tmx_few_rows.xlsx'))).rejects.toThrow(
       /need ≥ 1000/i,
     );
   });

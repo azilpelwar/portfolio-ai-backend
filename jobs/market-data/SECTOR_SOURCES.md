@@ -44,7 +44,7 @@ TMX_SOURCE = {
 - **Stale warning:** discovered TMX snapshots warn at **45 days**; manual `--file` snapshots warn at **100 days**. Other sources stay at 45 days.
 - **Checkpoint 1b:** Ankur tests discovery from AWS and from his laptop.
 
-Spreadsheet parsing uses the `xlsx` (SheetJS) package already present in `jobs/market-data` — needed to read TMX’s `.xlsx` listed-issuers workbook (headers are not on row 0).
+Spreadsheet parsing uses `exceljs` — needed to read TMX’s `.xlsx` listed-issuers workbook (headers are not on row 0). Chosen over the last npm `xlsx@0.18.5` (CVE-2023-30533 / CVE-2024-22363).
 
 ## Commands
 

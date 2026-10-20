@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import {
   TMX_MIN_DATA_ROWS,
   TMX_REQUIRED_HEADERS,
@@ -38,6 +38,54 @@ function cellString(cell: unknown): string {
   return String(cell).replace(/\r?\n/g, ' ').trim();
 }
 
+/** Flatten an ExcelJS cell value to a plain string/number-ish scalar. */
+function cellValue(value: ExcelJS.CellValue): unknown {
+  if (value == null) {
+    return '';
+  }
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (typeof value === 'object') {
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText.map((part) => part.text ?? '').join('');
+    }
+    if ('text' in value && typeof value.text === 'string') {
+      return value.text;
+    }
+    if ('result' in value) {
+      return value.result ?? '';
+    }
+    if ('formula' in value) {
+      return value.result ?? '';
+    }
+    if ('error' in value) {
+      return '';
+    }
+  }
+  return String(value);
+}
+
+function worksheetToMatrix(worksheet: ExcelJS.Worksheet): unknown[][] {
+  const matrix: unknown[][] = [];
+  worksheet.eachRow({ includeEmpty: true }, (row, rowNumber) => {
+    while (matrix.length < rowNumber) {
+      matrix.push([]);
+    }
+    // ExcelJS row.values is 1-indexed (index 0 unused).
+    const values = Array.isArray(row.values) ? row.values : [];
+    const cells: unknown[] = [];
+    for (let i = 1; i < values.length; i += 1) {
+      cells.push(cellValue(values[i] as ExcelJS.CellValue));
+    }
+    matrix[rowNumber - 1] = cells;
+  });
+  return matrix;
+}
+
 function findHeaderRow(matrix: unknown[][]): { index: number; headers: string[] } | null {
   for (let i = 0; i < Math.min(matrix.length, 40); i += 1) {
     const headers = (matrix[i] ?? []).map(normalizeHeader);
@@ -53,33 +101,27 @@ function findHeaderRow(matrix: unknown[][]): { index: number; headers: string[] 
  * Validate a TMX listed-issuers workbook before any S3 write.
  * Fails closed: missing sheet, missing headers, or < 1000 data rows → throw, save nothing.
  */
-export function validateTmxWorkbook(buffer: Buffer): ValidatedTmxWorkbook {
-  let workbook: XLSX.WorkBook;
+export async function validateTmxWorkbook(buffer: Buffer): Promise<ValidatedTmxWorkbook> {
+  const workbook = new ExcelJS.Workbook();
   try {
-    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: false });
+    // exceljs accepts Buffer / ArrayBuffer / Uint8Array via load().
+    await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new SourceLayoutError('tmx', `unreadable spreadsheet: ${message}`);
   }
 
-  const sheetName = workbook.SheetNames.find((name) => TMX_SHEET_NAME_PATTERN.test(name));
-  if (!sheetName) {
+  const sheetNames = workbook.worksheets.map((ws) => ws.name);
+  const primary = workbook.worksheets.find((ws) => TMX_SHEET_NAME_PATTERN.test(ws.name));
+  if (!primary) {
     throw new SourceLayoutError(
       'tmx',
-      `expected sheet matching ${String(TMX_SHEET_NAME_PATTERN)} (got: ${workbook.SheetNames.join(', ') || '(none)'})`,
+      `expected sheet matching ${String(TMX_SHEET_NAME_PATTERN)} (got: ${sheetNames.join(', ') || '(none)'})`,
     );
   }
 
-  const worksheet = workbook.Sheets[sheetName];
-  if (!worksheet) {
-    throw new SourceLayoutError('tmx', `sheet "${sheetName}" missing from workbook`);
-  }
-
-  const matrix = XLSX.utils.sheet_to_json(worksheet, {
-    header: 1,
-    defval: '',
-    raw: false,
-  }) as unknown[][];
+  const sheetName = primary.name;
+  const matrix = worksheetToMatrix(primary);
 
   const headerHit = findHeaderRow(matrix);
   if (!headerHit) {
@@ -113,19 +155,11 @@ export function validateTmxWorkbook(buffer: Buffer): ValidatedTmxWorkbook {
   const sectorIdx = headers.indexOf('Sector');
 
   // Also fold in TSXV Issuers rows when present (same headers) — not required for the 1000 check.
-  const extraSheets = workbook.SheetNames.filter(
-    (name) => name !== sheetName && /^TSXV Issuers /i.test(name),
-  );
-  for (const extraName of extraSheets) {
-    const extraSheet = workbook.Sheets[extraName];
-    if (!extraSheet) {
+  for (const extra of workbook.worksheets) {
+    if (extra.name === sheetName || !/^TSXV Issuers /i.test(extra.name)) {
       continue;
     }
-    const extraMatrix = XLSX.utils.sheet_to_json(extraSheet, {
-      header: 1,
-      defval: '',
-      raw: false,
-    }) as unknown[][];
+    const extraMatrix = worksheetToMatrix(extra);
     const extraHeader = findHeaderRow(extraMatrix);
     if (!extraHeader) {
       continue;
@@ -149,7 +183,6 @@ export function validateTmxWorkbook(buffer: Buffer): ValidatedTmxWorkbook {
       if (!cells.some((c) => c.length > 0)) {
         continue;
       }
-      // Align to primary header column order for a unified row list.
       const aligned = headers.map(() => '');
       aligned[exchangeIdx] = cells[0] ?? '';
       aligned[nameIdx] = cells[1] ?? '';
