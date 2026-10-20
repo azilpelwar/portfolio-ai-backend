@@ -1,0 +1,829 @@
+/**
+ * Shared chart builder for `render_chart` and `GET /chart`.
+ * Runs SQL via #33 helpers; series go to the frontend (no 50-point downsample).
+ */
+import { randomUUID } from 'node:crypto';
+import {
+  ChartPayloadSchema,
+  DisplayCurrencySchema,
+  type ChartGroupBy,
+  type ChartKind,
+  type ChartPayload,
+  type ChartPoint,
+  type ChartQuery,
+  type ChartRange,
+  type DisplayCurrency,
+} from '../contract.js';
+import type { ToolDb } from '../tools/registry.js';
+import { resolveDisplayCurrency } from '../tools/shared/currency.js';
+import {
+  FOOTNOTE_NET_WORTH_SHARE_COUNTS,
+  NET_WORTH_SHARE_COUNT_CUTOFF,
+  roundDisplay,
+  toIsoDate,
+} from '../tools/shared/footnotes.js';
+import { convertAmountSql, fxRateSql } from '../tools/shared/fx.js';
+import {
+  HISTORY_RANGE_VALUES,
+  startDateForRange,
+  type HistoryRange,
+} from '../tools/shared/range.js';
+import { withReadOnlyTx } from '../tools/shared/readOnly.js';
+import { resolveSymbol } from '../tools/shared/symbols.js';
+import { buildNetWorthHistorySql } from '../tools/get_net_worth_history.js';
+import { todayUtc } from '../tools/shared/dates.js';
+import { collapseFxDropFootnotes } from './footnotes.js';
+import { collapsePieSlices } from './pie.js';
+
+const RANGE_OPTIONS = [...HISTORY_RANGE_VALUES] as ChartRange[];
+const HOLDINGS_BAR_TOP_N = 10;
+const DISPLAY_CURRENCIES = DisplayCurrencySchema.options;
+
+export type ChartBuildContext = {
+  userId: string;
+  displayCurrency: DisplayCurrency;
+  db: ToolDb;
+};
+
+export type ChartBuildError = {
+  ok: false;
+  error: {
+    code: string;
+    message: string;
+    options?: unknown;
+  };
+  /** HTTP status for GET /chart (tool path ignores this). */
+  status: 400 | 404;
+};
+
+export type ChartBuildOk = {
+  ok: true;
+  chart: ChartPayload;
+};
+
+export type ChartBuildResult = ChartBuildOk | ChartBuildError;
+
+function chartTypeFor(kind: ChartKind): ChartPayload['type'] {
+  switch (kind) {
+    case 'allocation':
+      return 'pie';
+    case 'holdings_bar':
+      return 'bar';
+    case 'net_worth':
+    case 'holding_price':
+    case 'holding_value':
+    case 'fx_rate':
+    case 'net_worth_vs_benchmark':
+      return 'line';
+    default: {
+      const _exhaustive: never = kind;
+      throw new Error(`Unknown chart kind: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+function isTimeSeries(kind: ChartKind): boolean {
+  switch (kind) {
+    case 'net_worth':
+    case 'holding_price':
+    case 'holding_value':
+    case 'fx_rate':
+    case 'net_worth_vs_benchmark':
+      return true;
+    case 'allocation':
+    case 'holdings_bar':
+      return false;
+    default: {
+      const _exhaustive: never = kind;
+      throw new Error(`Unknown chart kind: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+function emptySeries(
+  keys: readonly string[],
+): Record<string, ChartPoint[]> {
+  const series: Record<string, ChartPoint[]> = {};
+  for (const key of keys) {
+    series[key] = [];
+  }
+  return series;
+}
+
+function parseFxPair(
+  symbol: string,
+):
+  | { ok: true; base: DisplayCurrency; quote: DisplayCurrency }
+  | { ok: false; message: string } {
+  const parts = symbol.trim().toUpperCase().split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return {
+      ok: false,
+      message: 'fx_rate symbol must be BASE/QUOTE (e.g. USD/INR)',
+    };
+  }
+  const baseParsed = DisplayCurrencySchema.safeParse(parts[0]);
+  const quoteParsed = DisplayCurrencySchema.safeParse(parts[1]);
+  if (!baseParsed.success || !quoteParsed.success) {
+    return {
+      ok: false,
+      message: 'fx_rate pair sides must each be USD, CAD, or INR',
+    };
+  }
+  if (baseParsed.data === quoteParsed.data) {
+    return {
+      ok: false,
+      message: 'fx_rate base and quote must differ',
+    };
+  }
+  return { ok: true, base: baseParsed.data, quote: quoteParsed.data };
+}
+
+async function latestAsOf(db: ToolDb): Promise<string> {
+  const today = todayUtc();
+  const result = await db.query(
+    `SELECT COALESCE(
+       (SELECT MAX(price_date)::text FROM security_prices),
+       (SELECT MAX(rate_date)::text FROM fx_rates),
+       $1::text
+     ) AS d`,
+    [today],
+  );
+  return String((result.rows[0] as { d: string } | undefined)?.d ?? today);
+}
+
+function resolveRange(
+  kind: ChartKind,
+  range: ChartRange | undefined,
+): { range: ChartRange | null; rangeOptions: ChartRange[] } {
+  if (!isTimeSeries(kind)) {
+    return { range: null, rangeOptions: [] };
+  }
+  return {
+    range: range ?? '1M',
+    rangeOptions: RANGE_OPTIONS,
+  };
+}
+
+function finalize(
+  partial: Omit<ChartPayload, 'chartId'> & { chartId?: string },
+): ChartPayload {
+  const chart: ChartPayload = {
+    chartId: partial.chartId ?? randomUUID(),
+    kind: partial.kind,
+    type: partial.type,
+    title: partial.title,
+    range: partial.range,
+    rangeOptions: partial.rangeOptions,
+    params: partial.params,
+    defaultCurrency: partial.defaultCurrency,
+    series: partial.series,
+    valueFormat: partial.valueFormat,
+    asOf: partial.asOf,
+    footnotes: partial.footnotes,
+  };
+  return ChartPayloadSchema.parse(chart);
+}
+
+async function buildNetWorthChart(
+  db: ToolDb,
+  ctx: ChartBuildContext,
+  range: ChartRange,
+): Promise<ChartBuildResult> {
+  const asOf = await latestAsOf(db);
+  const startDate = startDateForRange(range as HistoryRange, asOf);
+  const footnotes: string[] = [];
+  const series = emptySeries(DISPLAY_CURRENCIES);
+
+  for (const currency of DISPLAY_CURRENCIES) {
+    const result = await db.query(buildNetWorthHistorySql(), [
+      ctx.userId,
+      startDate,
+      currency,
+    ]);
+    const dropped: string[] = [];
+    for (const row of result.rows as Array<{
+      date: string | Date;
+      value: string | null;
+      missing_fx: string | number;
+    }>) {
+      const date = toIsoDate(row.date);
+      if (!date) continue;
+      if (Number(row.missing_fx) > 0 || row.value == null) {
+        dropped.push(date);
+        continue;
+      }
+      series[currency]!.push({
+        x: date,
+        y: roundDisplay(row.value),
+      });
+    }
+    const collapsed = collapseFxDropFootnotes(dropped);
+    if (collapsed && !footnotes.includes(collapsed)) {
+      footnotes.push(collapsed);
+    }
+  }
+
+  if (
+    startDate < NET_WORTH_SHARE_COUNT_CUTOFF ||
+    series.CAD!.some((p) => p.x < NET_WORTH_SHARE_COUNT_CUTOFF)
+  ) {
+    footnotes.push(FOOTNOTE_NET_WORTH_SHARE_COUNTS);
+  }
+
+  const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
+
+  if (DISPLAY_CURRENCIES.every((c) => series[c]!.length === 0)) {
+    footnotes.push('No net worth history found for this account.');
+  }
+
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'net_worth',
+      type: 'line',
+      title: 'Net worth',
+      range,
+      rangeOptions: RANGE_OPTIONS,
+      params: {},
+      defaultCurrency,
+      series,
+      valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+async function buildHoldingPriceChart(
+  db: ToolDb,
+  input: ChartQuery,
+  range: ChartRange,
+): Promise<ChartBuildResult> {
+  if (!input.symbol) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'holding_price requires symbol',
+      },
+    };
+  }
+  const resolved = await resolveSymbol(db, input.symbol);
+  if (!resolved.ok) {
+    const status = resolved.error.code === 'UNKNOWN_SYMBOL' ? 404 : 400;
+    return {
+      ok: false,
+      status,
+      error: {
+        code: resolved.error.code,
+        message: resolved.error.message,
+        ...(resolved.error.options
+          ? { options: resolved.error.options }
+          : {}),
+      },
+    };
+  }
+
+  const today = todayUtc();
+  const asOfAnchor = await db.query(
+    `SELECT COALESCE(
+       (SELECT MAX(price_date)::text FROM security_prices WHERE security_id = $1),
+       $2::text
+     ) AS d`,
+    [resolved.security.securityId, today],
+  );
+  const asOf = String(
+    (asOfAnchor.rows[0] as { d: string } | undefined)?.d ?? today,
+  );
+  const startDate = startDateForRange(range as HistoryRange, asOf);
+  const result = await db.query(
+    `SELECT price_date, close
+       FROM security_prices
+      WHERE security_id = $1
+        AND price_date >= $2::date
+        AND price_date <= $3::date
+      ORDER BY price_date ASC`,
+    [resolved.security.securityId, startDate, asOf],
+  );
+
+  const native = resolved.security.currency;
+  const points: ChartPoint[] = (
+    result.rows as Array<{ price_date: string | Date; close: string }>
+  ).map((row) => ({
+    x: toIsoDate(row.price_date) ?? String(row.price_date),
+    y: roundDisplay(row.close),
+  }));
+
+  const footnotes: string[] = [];
+  if (points.length === 0) {
+    footnotes.push('No price history found for this symbol in the requested range.');
+  }
+
+  const retrySymbol = input.symbol.includes('.')
+    ? input.symbol.trim().toUpperCase()
+    : resolved.security.symbol;
+
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'holding_price',
+      type: 'line',
+      title: `${resolved.security.symbol} price`,
+      range,
+      rangeOptions: RANGE_OPTIONS,
+      params: { symbol: retrySymbol },
+      defaultCurrency: DisplayCurrencySchema.parse(native),
+      series: { [native]: points },
+      valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+async function buildHoldingValueChart(
+  db: ToolDb,
+  ctx: ChartBuildContext,
+  input: ChartQuery,
+  range: ChartRange,
+): Promise<ChartBuildResult> {
+  if (!input.symbol) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'holding_value requires symbol',
+      },
+    };
+  }
+  const resolved = await resolveSymbol(db, input.symbol);
+  if (!resolved.ok) {
+    const status = resolved.error.code === 'UNKNOWN_SYMBOL' ? 404 : 400;
+    return {
+      ok: false,
+      status,
+      error: {
+        code: resolved.error.code,
+        message: resolved.error.message,
+        ...(resolved.error.options
+          ? { options: resolved.error.options }
+          : {}),
+      },
+    };
+  }
+
+  const asOf = await latestAsOf(db);
+  const startDate = startDateForRange(range as HistoryRange, asOf);
+  const series = emptySeries(DISPLAY_CURRENCIES);
+  const footnotes: string[] = [];
+
+  const qtyResult = await db.query(
+    `SELECT COALESCE(SUM(shares), 0)::text AS qty
+       FROM holdings
+      WHERE user_id = $1
+        AND security_id = $2
+        AND shares > 0`,
+    [ctx.userId, resolved.security.securityId],
+  );
+  const qty = Number((qtyResult.rows[0] as { qty: string }).qty);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    footnotes.push('No holdings found for this symbol.');
+    const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
+    return {
+      ok: true,
+      chart: finalize({
+        kind: 'holding_value',
+        type: 'line',
+        title: `${resolved.security.symbol} value`,
+        range,
+        rangeOptions: RANGE_OPTIONS,
+        params: {
+          symbol: input.symbol.includes('.')
+            ? input.symbol.trim().toUpperCase()
+            : resolved.security.symbol,
+        },
+        defaultCurrency,
+        series,
+        valueFormat: 'currency',
+        asOf,
+        footnotes,
+      }),
+    };
+  }
+
+  const native = resolved.security.currency;
+  for (const currency of DISPLAY_CURRENCIES) {
+    const valueExpr = convertAmountSql(
+      `$4::numeric * sp.close`,
+      '$5::text',
+      '$3::text',
+      'sp.price_date',
+    );
+    const result = await db.query(
+      `SELECT sp.price_date AS d, ${valueExpr} AS value
+         FROM security_prices sp
+        WHERE sp.security_id = $1
+          AND sp.price_date >= $2::date
+          AND sp.price_date <= (SELECT MAX(price_date) FROM security_prices WHERE security_id = $1)
+        ORDER BY sp.price_date ASC`,
+      [resolved.security.securityId, startDate, currency, qty, native],
+    );
+    const dropped: string[] = [];
+    for (const row of result.rows as Array<{
+      d: string | Date;
+      value: string | null;
+    }>) {
+      const date = toIsoDate(row.d);
+      if (!date) continue;
+      if (row.value == null) {
+        dropped.push(date);
+        continue;
+      }
+      series[currency]!.push({ x: date, y: roundDisplay(row.value) });
+    }
+    const collapsed = collapseFxDropFootnotes(dropped);
+    if (collapsed && !footnotes.includes(collapsed)) {
+      footnotes.push(collapsed);
+    }
+  }
+
+  const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
+
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'holding_value',
+      type: 'line',
+      title: `${resolved.security.symbol} value`,
+      range,
+      rangeOptions: RANGE_OPTIONS,
+      params: {
+        symbol: input.symbol.includes('.')
+          ? input.symbol.trim().toUpperCase()
+          : resolved.security.symbol,
+      },
+      defaultCurrency,
+      series,
+      valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+async function buildAllocationChart(
+  db: ToolDb,
+  ctx: ChartBuildContext,
+  groupBy: ChartGroupBy,
+): Promise<ChartBuildResult> {
+  const asOf = await latestAsOf(db);
+  const footnotes: string[] = [];
+  const series = emptySeries(DISPLAY_CURRENCIES);
+
+  const groupExpr = (() => {
+    switch (groupBy) {
+      case 'currency':
+        return 'h.currency';
+      case 'sector':
+        return 'effective_sector(h.security_id)';
+      case 'account_type':
+        return `COALESCE(pa.account_type, 'Manual')`;
+      case 'holding':
+        return 'h.symbol';
+      default: {
+        const _exhaustive: never = groupBy;
+        throw new Error(`Unknown groupBy: ${String(_exhaustive)}`);
+      }
+    }
+  })();
+
+  for (const currency of DISPLAY_CURRENCIES) {
+    const valueConverted = convertAmountSql(
+      'h.shares * h.current_price',
+      'h.currency',
+      '$2::text',
+      'COALESCE(sp.price_date, $3::date)',
+    );
+    const result = await db.query(
+      `SELECT key, SUM(value_converted)::text AS value
+         FROM (
+           SELECT
+             ${groupExpr} AS key,
+             CASE WHEN h.current_price IS NULL THEN NULL
+                  ELSE ${valueConverted} END AS value_converted
+           FROM holdings h
+           LEFT JOIN plaid_accounts pa ON pa.id = h.plaid_account_id
+           LEFT JOIN LATERAL (
+             SELECT p.close, p.prev_close, p.price_date
+               FROM security_prices p
+              WHERE h.security_id IS NOT NULL
+                AND p.security_id = h.security_id
+              ORDER BY p.price_date DESC
+              LIMIT 1
+           ) sp ON true
+          WHERE h.user_id = $1
+            AND h.shares > 0
+         ) raw
+        WHERE value_converted IS NOT NULL
+        GROUP BY key
+        ORDER BY SUM(value_converted) DESC, key ASC`,
+      [ctx.userId, currency, asOf],
+    );
+
+    const slices = collapsePieSlices(
+      (result.rows as Array<{ key: string; value: string }>).map((row) => ({
+        key: String(row.key),
+        value: Number(row.value),
+      })),
+    );
+    series[currency] = slices.map((s) => ({
+      x: s.key,
+      y: roundDisplay(s.value),
+    }));
+  }
+
+  if (DISPLAY_CURRENCIES.every((c) => series[c]!.length === 0)) {
+    footnotes.push('No holdings found for this account.');
+  }
+
+  const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
+
+  const titleByGroup: Record<ChartGroupBy, string> = {
+    currency: 'Allocation by currency',
+    sector: 'Allocation by sector',
+    account_type: 'Allocation by account type',
+    holding: 'Allocation by holding',
+  };
+
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'allocation',
+      type: 'pie',
+      title: titleByGroup[groupBy],
+      range: null,
+      rangeOptions: [],
+      params: { groupBy },
+      defaultCurrency,
+      series,
+      valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+async function buildHoldingsBarChart(
+  db: ToolDb,
+  ctx: ChartBuildContext,
+): Promise<ChartBuildResult> {
+  const asOf = await latestAsOf(db);
+  const defaultCurrency = resolveDisplayCurrency(undefined, ctx);
+  const footnotes: string[] = [];
+  const series = emptySeries(DISPLAY_CURRENCIES);
+
+  // Rank by display currency value, take top N symbols, then fill all currencies.
+  const rankValue = convertAmountSql(
+    'h.shares * h.current_price',
+    'h.currency',
+    '$2::text',
+    'COALESCE(sp.price_date, $3::date)',
+  );
+  const ranked = await db.query(
+    `SELECT symbol, value_converted
+       FROM (
+         SELECT
+           h.symbol,
+           SUM(CASE WHEN h.current_price IS NULL THEN NULL
+                    ELSE ${rankValue} END) AS value_converted
+         FROM holdings h
+         LEFT JOIN LATERAL (
+           SELECT p.price_date
+             FROM security_prices p
+            WHERE h.security_id IS NOT NULL
+              AND p.security_id = h.security_id
+            ORDER BY p.price_date DESC
+            LIMIT 1
+         ) sp ON true
+        WHERE h.user_id = $1
+          AND h.shares > 0
+        GROUP BY h.symbol
+       ) t
+      WHERE value_converted IS NOT NULL
+      ORDER BY value_converted DESC, symbol ASC
+      LIMIT ${HOLDINGS_BAR_TOP_N}`,
+    [ctx.userId, defaultCurrency, asOf],
+  );
+
+  const symbols = (
+    ranked.rows as Array<{ symbol: string; value_converted: string }>
+  ).map((r) => r.symbol);
+
+  if (symbols.length === 0) {
+    footnotes.push('No holdings found for this account.');
+  } else {
+    for (const currency of DISPLAY_CURRENCIES) {
+      const valueConverted = convertAmountSql(
+        'h.shares * h.current_price',
+        'h.currency',
+        '$2::text',
+        'COALESCE(sp.price_date, $3::date)',
+      );
+      const result = await db.query(
+        `SELECT h.symbol,
+                SUM(CASE WHEN h.current_price IS NULL THEN NULL
+                         ELSE ${valueConverted} END)::text AS value
+           FROM holdings h
+           LEFT JOIN LATERAL (
+             SELECT p.price_date
+               FROM security_prices p
+              WHERE h.security_id IS NOT NULL
+                AND p.security_id = h.security_id
+              ORDER BY p.price_date DESC
+              LIMIT 1
+           ) sp ON true
+          WHERE h.user_id = $1
+            AND h.shares > 0
+            AND h.symbol = ANY($4::text[])
+          GROUP BY h.symbol`,
+        [ctx.userId, currency, asOf, symbols],
+      );
+      const bySymbol = new Map(
+        (result.rows as Array<{ symbol: string; value: string | null }>).map(
+          (r) => [r.symbol, r.value == null ? null : Number(r.value)],
+        ),
+      );
+      series[currency] = symbols.map((symbol) => ({
+        x: symbol,
+        y: roundDisplay(bySymbol.get(symbol) ?? 0),
+      }));
+    }
+  }
+
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'holdings_bar',
+      type: 'bar',
+      title: 'Top holdings by value',
+      range: null,
+      rangeOptions: [],
+      params: {},
+      defaultCurrency,
+      series,
+      valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+async function buildFxRateChart(
+  db: ToolDb,
+  input: ChartQuery,
+  range: ChartRange,
+): Promise<ChartBuildResult> {
+  if (!input.symbol) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'fx_rate requires symbol as BASE/QUOTE (e.g. USD/INR)',
+      },
+    };
+  }
+  const pair = parseFxPair(input.symbol);
+  if (!pair.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: { code: 'INVALID_INPUT', message: pair.message },
+    };
+  }
+
+  const asOf = await latestAsOf(db);
+  const startDate = startDateForRange(range as HistoryRange, asOf);
+  const rateExpr = fxRateSql('$1::text', '$2::text', 'd::date');
+  const result = await db.query(
+    `SELECT d::date AS rate_date, ${rateExpr} AS rate
+       FROM generate_series($3::date, $4::date, INTERVAL '1 day') AS d
+      WHERE EXTRACT(ISODOW FROM d) < 6
+      ORDER BY d`,
+    [pair.base, pair.quote, startDate, asOf],
+  );
+
+  const points: ChartPoint[] = [];
+  const dropped: string[] = [];
+  for (const row of result.rows as Array<{
+    rate_date: string | Date;
+    rate: string | null;
+  }>) {
+    const date = toIsoDate(row.rate_date);
+    if (!date) continue;
+    if (row.rate == null) {
+      dropped.push(date);
+      continue;
+    }
+    points.push({ x: date, y: Number(row.rate) });
+  }
+
+  const footnotes: string[] = [];
+  const collapsed = collapseFxDropFootnotes(dropped);
+  if (collapsed) footnotes.push(collapsed);
+  if (points.length === 0) {
+    footnotes.push('No FX rates found for the requested pair and range.');
+  }
+
+  const resolvedPair = `${pair.base}/${pair.quote}`;
+  return {
+    ok: true,
+    chart: finalize({
+      kind: 'fx_rate',
+      type: 'line',
+      title: `${resolvedPair} rate`,
+      range,
+      rangeOptions: RANGE_OPTIONS,
+      params: { symbol: resolvedPair },
+      defaultCurrency: pair.quote,
+      series: { [pair.quote]: points },
+      valueFormat: 'currency',
+      asOf,
+      footnotes,
+    }),
+  };
+}
+
+/**
+ * Build a ChartPayload for the given query. Always runs inside READ ONLY + timeout.
+ */
+export async function buildChart(
+  input: ChartQuery,
+  ctx: ChartBuildContext,
+): Promise<ChartBuildResult> {
+  return withReadOnlyTx(ctx.db, async (db) => {
+    const kind = input.kind;
+    if (kind === 'net_worth_vs_benchmark') {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'net_worth_vs_benchmark is not available until M10',
+        },
+      };
+    }
+
+    const { range } = resolveRange(kind, input.range);
+
+    switch (kind) {
+      case 'net_worth':
+        return buildNetWorthChart(db, ctx, range!);
+      case 'holding_price':
+        return buildHoldingPriceChart(db, input, range!);
+      case 'holding_value':
+        return buildHoldingValueChart(db, ctx, input, range!);
+      case 'allocation': {
+        if (!input.groupBy) {
+          return {
+            ok: false,
+            status: 400,
+            error: {
+              code: 'INVALID_INPUT',
+              message:
+                'allocation requires groupBy (currency|sector|account_type|holding)',
+            },
+          };
+        }
+        return buildAllocationChart(db, ctx, input.groupBy);
+      }
+      case 'holdings_bar':
+        return buildHoldingsBarChart(db, ctx);
+      case 'fx_rate':
+        return buildFxRateChart(db, input, range!);
+      default: {
+        const _exhaustive: never = kind;
+        return {
+          ok: false,
+          status: 400,
+          error: {
+            code: 'INVALID_INPUT',
+            message: `Unknown chart kind: ${String(_exhaustive)}`,
+          },
+        };
+      }
+    }
+  });
+}
+
+/** Point count across all series keys (for the model-facing compact result). */
+export function chartPointCount(chart: ChartPayload): number {
+  let max = 0;
+  for (const points of Object.values(chart.series)) {
+    if (points.length > max) max = points.length;
+  }
+  return max;
+}

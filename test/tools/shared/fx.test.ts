@@ -67,30 +67,35 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
   it('uses inverse (1/rate) when only the reverse pair exists [test]', async () => {
     const client = getToolsClient();
     const date = '2026-06-15';
-    // Clear any filler USD↔CAD in the 5-day window, leave only CAD→USD.
-    await client.query(
-      `DELETE FROM fx_rates
-        WHERE source = 'tools_seed'
-          AND rate_date BETWEEN DATE '2026-06-10' AND DATE '2026-06-15'
-          AND (
-            (base = 'USD' AND quote = 'CAD')
-            OR (base = 'CAD' AND quote = 'USD')
-          )`,
-    );
-    await client.query(
-      `INSERT INTO fx_rates (base, quote, rate_date, rate, source)
-       VALUES ('CAD', 'USD', $1::date, 0.80, 'tools_seed')`,
-      [date],
-    );
+    // N12: always clean up so a failed assert cannot skew later suites.
+    try {
+      await client.query(
+        `DELETE FROM fx_rates
+          WHERE source = 'tools_seed'
+            AND rate_date BETWEEN DATE '2026-06-10' AND DATE '2026-06-15'
+            AND (
+              (base = 'USD' AND quote = 'CAD')
+              OR (base = 'CAD' AND quote = 'USD')
+            )`,
+      );
+      await client.query(
+        `INSERT INTO fx_rates (base, quote, rate_date, rate, source)
+         VALUES ('CAD', 'USD', $1::date, 0.80, 'tools_seed')`,
+        [date],
+      );
 
-    expect(await rate('USD', 'CAD', date)).toBeCloseTo(1 / 0.8, 8);
-
-    await client.query(
-      `DELETE FROM fx_rates
-        WHERE source = 'tools_seed'
-          AND base = 'CAD' AND quote = 'USD' AND rate_date = $1::date`,
-      [date],
-    );
+      expect(await rate('USD', 'CAD', date)).toBeCloseTo(1 / 0.8, 8);
+    } finally {
+      await client.query(
+        `DELETE FROM fx_rates
+          WHERE source = 'tools_seed'
+            AND rate_date BETWEEN DATE '2026-06-10' AND DATE '2026-06-15'
+            AND (
+              (base = 'USD' AND quote = 'CAD')
+              OR (base = 'CAD' AND quote = 'USD')
+            )`,
+      );
+    }
   });
 
   it('looks back ≤5 days when the on-date rate is missing [test]', async () => {

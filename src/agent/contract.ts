@@ -135,3 +135,77 @@ export const ApiErrorSchema = z.object({
   requestId: z.string(),
 });
 export type ApiError = z.infer<typeof ApiErrorSchema>;
+
+/** Chart kinds (page 3). `net_worth_vs_benchmark` is M10 — builder rejects it in M2. */
+export const ChartKindSchema = z.enum([
+  'net_worth',
+  'holding_price',
+  'holding_value',
+  'allocation',
+  'holdings_bar',
+  'fx_rate',
+  'net_worth_vs_benchmark',
+]);
+export type ChartKind = z.infer<typeof ChartKindSchema>;
+
+export const ChartTypeSchema = z.enum(['line', 'bar', 'pie']);
+export type ChartType = z.infer<typeof ChartTypeSchema>;
+
+export const ChartRangeSchema = z.enum(['1W', '1M', '3M', '6M', '1Y']);
+export type ChartRange = z.infer<typeof ChartRangeSchema>;
+
+export const ChartGroupBySchema = z.enum([
+  'currency',
+  'sector',
+  'account_type',
+  'holding',
+]);
+export type ChartGroupBy = z.infer<typeof ChartGroupBySchema>;
+
+export const ChartPointSchema = z.object({
+  x: z.string(),
+  y: z.number(),
+  /** Benchmark % — only for `net_worth_vs_benchmark` (M10). */
+  b: z.number().optional(),
+});
+export type ChartPoint = z.infer<typeof ChartPointSchema>;
+
+/**
+ * ChartPayload (page 3). Series usually has USD/CAD/INR keys; `holding_price`
+ * and `fx_rate` have a single native/quote key (currency dropdown hidden).
+ */
+export const ChartPayloadSchema = z.object({
+  chartId: z.string(),
+  kind: ChartKindSchema,
+  type: ChartTypeSchema,
+  title: z.string(),
+  range: ChartRangeSchema.nullable(),
+  rangeOptions: z.array(ChartRangeSchema),
+  params: z.object({
+    symbol: z.string().optional(),
+    groupBy: ChartGroupBySchema.optional(),
+  }),
+  defaultCurrency: DisplayCurrencySchema,
+  series: z.record(z.string(), z.array(ChartPointSchema)),
+  valueFormat: z.enum(['currency', 'percent']),
+  asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  footnotes: z.array(z.string()),
+});
+export type ChartPayload = z.infer<typeof ChartPayloadSchema>;
+
+/** GET /chart query (page 3). */
+export const ChartQuerySchema = z
+  .object({
+    kind: ChartKindSchema,
+    range: ChartRangeSchema.optional(),
+    symbol: z.string().min(1).optional(),
+    groupBy: ChartGroupBySchema.optional(),
+  })
+  .strict();
+export type ChartQuery = z.infer<typeof ChartQuerySchema>;
+
+/** GET /chart success body. */
+export const ChartResponseSchema = z.object({
+  chart: ChartPayloadSchema,
+});
+export type ChartResponse = z.infer<typeof ChartResponseSchema>;

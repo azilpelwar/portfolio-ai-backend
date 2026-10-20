@@ -173,11 +173,21 @@ describe('withReadOnlyTx pool path', () => {
   it('closes the tx after an error (session writable again) [test]', async () => {
     const client = getToolsClient();
     const db = { query: (t: string, v?: unknown[]) => client.query(t, v) };
+    // N11: capture session default before the call.
+    const before = await client.query<{ statement_timeout: string }>(
+      'SHOW statement_timeout',
+    );
+    const beforeTimeout = before.rows[0]!.statement_timeout;
+
     await expect(
-      withReadOnlyTx(db, async (tx) => {
-        await tx.query('SELECT 1/0');
-        return null;
-      }),
+      withReadOnlyTx(
+        db,
+        async (tx) => {
+          await tx.query('SELECT 1/0');
+          return null;
+        },
+        { statementTimeoutMs: 50 },
+      ),
     ).rejects.toThrow();
 
     const ro = await client.query<{ transaction_read_only: string }>(
@@ -187,14 +197,18 @@ describe('withReadOnlyTx pool path', () => {
     const timeout = await client.query<{ statement_timeout: string }>(
       'SHOW statement_timeout',
     );
-    // SET LOCAL reverted with ROLLBACK — back to the session default.
-    expect(timeout.rows[0]!.statement_timeout).not.toBe('50ms');
+    expect(timeout.rows[0]!.statement_timeout).toBe(beforeTimeout);
     await expect(client.query('SELECT 1 AS ok')).resolves.toBeDefined();
   });
 
   it('closes the tx after a statement timeout [test]', async () => {
     const client = getToolsClient();
     const db = { query: (t: string, v?: unknown[]) => client.query(t, v) };
+    const before = await client.query<{ statement_timeout: string }>(
+      'SHOW statement_timeout',
+    );
+    const beforeTimeout = before.rows[0]!.statement_timeout;
+
     await expect(
       withReadOnlyTx(
         db,
@@ -210,6 +224,10 @@ describe('withReadOnlyTx pool path', () => {
       'SHOW transaction_read_only',
     );
     expect(ro.rows[0]!.transaction_read_only).toBe('off');
+    const timeout = await client.query<{ statement_timeout: string }>(
+      'SHOW statement_timeout',
+    );
+    expect(timeout.rows[0]!.statement_timeout).toBe(beforeTimeout);
     await expect(client.query('SELECT 1 AS ok')).resolves.toBeDefined();
   });
 
