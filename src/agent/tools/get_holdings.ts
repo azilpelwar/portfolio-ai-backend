@@ -143,8 +143,9 @@ async function handleGetHoldings(
       }
     }
 
+    // Fetch one extra row so we can set `truncated: true` when the limit cuts.
     const limit = input.limit ?? 50;
-    params.push(limit);
+    params.push(limit + 1);
     const limitParam = `$${params.length}`;
 
     const result = await db.query(
@@ -199,7 +200,9 @@ async function handleGetHoldings(
       params,
     );
 
-    const sqlRows = result.rows as HoldingSqlRow[];
+    const fetched = result.rows as HoldingSqlRow[];
+    const truncated = fetched.length > limit;
+    const sqlRows = truncated ? fetched.slice(0, limit) : fetched;
     const footnotes = new Set<string>();
     const missingPrices: Array<{ symbol: string; currency: string }> = [];
     let asOf: string | null = null;
@@ -251,11 +254,15 @@ async function handleGetHoldings(
       };
     }
 
-    return {
+    const payload = {
       ...toolResult(rows, { asOf, currency }),
       missingPrices,
       ...(footnotes.size > 0 ? { footnotes: [...footnotes] } : {}),
     };
+    if (truncated) {
+      payload.truncated = true;
+    }
+    return payload;
   });
 }
 
