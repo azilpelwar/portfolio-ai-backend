@@ -144,6 +144,155 @@ describe('tool registry', () => {
     expect(listTools()).toHaveLength(1);
   });
 
+  it('traverses union / discriminatedUnion / record / tuple / intersection / lazy / pipeline', () => {
+    const strictObj = z.object({ n: z.number() }).strict();
+    const nonStrictObj = z.object({ n: z.number() });
+
+    // Union with a non-strict object → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__union_nonstrict',
+          input: z
+            .object({
+              u: z.union([strictObj, nonStrictObj]),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/\.strict\(\)/i);
+
+    // Discriminated union with userId inside → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__disc_userid',
+          input: z
+            .object({
+              d: z.discriminatedUnion('kind', [
+                z.object({ kind: z.literal('a'), v: z.string() }).strict(),
+                z
+                  .object({ kind: z.literal('b'), userId: z.string() })
+                  .strict(),
+              ]),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/userId/i);
+
+    // Record value non-strict → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__record_nonstrict',
+          input: z
+            .object({
+              map: z.record(nonStrictObj),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/\.strict\(\)/i);
+
+    // Tuple with non-strict → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__tuple_nonstrict',
+          input: z
+            .object({
+              pair: z.tuple([strictObj, nonStrictObj]),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/\.strict\(\)/i);
+
+    // Intersection with non-strict → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__intersect_nonstrict',
+          input: z
+            .object({
+              both: z.intersection(strictObj, nonStrictObj),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/\.strict\(\)/i);
+
+    // Lazy non-strict → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__lazy_nonstrict',
+          input: z
+            .object({
+              node: z.lazy(() => nonStrictObj),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/\.strict\(\)/i);
+
+    // Pipeline wrapping non-strict → reject
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__pipeline_nonstrict',
+          input: z
+            .object({
+              p: nonStrictObj.pipe(z.any()),
+            })
+            .strict(),
+        }),
+      ),
+    ).toThrow(/\.strict\(\)/i);
+
+    // Happy path: union of strict objects
+    expect(() =>
+      registerTool(
+        makeDummyTool({
+          name: '__union_ok',
+          input: z
+            .object({
+              u: z.union([
+                z.object({ a: z.string() }).strict(),
+                z.object({ b: z.number() }).strict(),
+              ]),
+            })
+            .strict(),
+        }),
+      ),
+    ).not.toThrow();
+
+    expect(listTools().some((t) => t.name === '__union_ok')).toBe(true);
+  });
+
+  it('returns TOOL_FAILED when a handler exceeds the timeout [test]', async () => {
+    const tool = makeDummyTool({
+      name: '__hung_tool',
+      // Resolves later so Jest is not left with a forever-pending promise.
+      handler: async () => {
+        await new Promise((r) => setTimeout(r, 250));
+        return { asOf: '2026-10-15', rows: [] };
+      },
+    });
+    registerTool(tool);
+
+    const result = await runTool('__hung_tool', {}, mockCtx(), {
+      handlerTimeoutMs: 40,
+    });
+    expect(result).toEqual({
+      error: {
+        code: 'TOOL_FAILED',
+        message: TOOL_FAILED_MESSAGE,
+      },
+    });
+  });
+
   it('exposes name, label, Bedrock toolSpec JSON schema, and handler', async () => {
     const tool = makeDummyTool({
       name: '__spec_tool',

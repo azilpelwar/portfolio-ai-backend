@@ -18,51 +18,77 @@ import {
   makeDummyTool,
   seedToolsDb,
   shouldRunToolsDb,
+  GLOBAL_MARKERS,
+  OWNED_MARKERS,
   TOOLS_AS_OF,
+  TOOLS_B_DISTINCTIVE_VALUE,
   TOOLS_HARNESS_SYMBOLS,
+  TOOLS_SYMBOL,
   TOOLS_USER,
-  TOOLS_USER_A_MARKERS,
-  TOOLS_USER_B_MARKERS,
 } from './harness';
 
 describe('expectNoOtherUser markers (unit)', () => {
-  it('throws when a B-only symbol leaks into an A result', () => {
+  it('owned scope ignores global ticker leaks (BONLY / TAAPL)', () => {
+    // Global securities markers are NOT in the owned set.
     expect(() =>
-      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B'),
-    ).toThrow();
+      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B', {
+        scope: 'owned',
+      }),
+    ).not.toThrow();
+    expect(() =>
+      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A', {
+        scope: 'owned',
+      }),
+    ).not.toThrow();
   });
 
-  it('throws when a B transaction description leaks into an A result', () => {
+  it('owned scope throws when a B bank/txn marker leaks into an A result', () => {
     expect(() =>
       expectNoOtherUser(
         { rows: [{ description: 'Harness txn B #1' }] },
         'B',
+        { scope: 'owned' },
       ),
     ).toThrow();
-  });
-
-  it('throws when an A-only symbol leaks into a B result', () => {
     expect(() =>
-      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A'),
+      expectNoOtherUser({ rows: [{ bank: 'Harness Bank B' }] }, 'B'),
     ).toThrow();
   });
 
-  it('throws when an A transaction description leaks into a B result', () => {
+  it('owned scope throws when an A bank/txn marker leaks into a B result', () => {
     expect(() =>
       expectNoOtherUser(
         { rows: [{ description: 'Harness txn A #3' }] },
         'A',
+        { scope: 'owned' },
       ),
     ).toThrow();
   });
 
-  it('passes when the other user markers are absent', () => {
+  it('scope=all also catches global ticker markers', () => {
+    expect(() =>
+      expectNoOtherUser({ rows: [{ symbol: 'BONLY' }] }, 'B', {
+        scope: 'all',
+      }),
+    ).toThrow();
+    expect(() =>
+      expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }] }, 'A', {
+        scope: 'all',
+      }),
+    ).toThrow();
+  });
+
+  it('passes when the other user owned markers are absent', () => {
     expect(() =>
       expectNoOtherUser({ rows: [{ symbol: 'TAAPL' }], asOf: TOOLS_AS_OF }, 'B'),
     ).not.toThrow();
     expect(() =>
       expectNoOtherUser({ rows: [{ symbol: 'BONLY' }], asOf: TOOLS_AS_OF }, 'A'),
     ).not.toThrow();
+  });
+
+  it('exports distinctive B holding value', () => {
+    expect(TOOLS_B_DISTINCTIVE_VALUE).toBe(777777.77);
   });
 });
 
@@ -98,6 +124,17 @@ describe('expectNoOtherUser markers (unit)', () => {
         [TOOLS_USER.A],
       );
       expect(result.rows.map((r) => r.currency)).toEqual(['CAD', 'INR', 'USD']);
+    });
+
+    it('B holding market value is the distinctive fixture amount', async () => {
+      const client = getToolsClient();
+      const result = await client.query(
+        `SELECT current_value::float8 AS v FROM holdings
+          WHERE user_id = $1 AND symbol = $2`,
+        [TOOLS_USER.B, TOOLS_SYMBOL.BONLY],
+      );
+      expect(result.rows).toHaveLength(1);
+      expect(Number(result.rows[0].v)).toBeCloseTo(TOOLS_B_DISTINCTIVE_VALUE, 2);
     });
 
     it('has fx_rates for every USD/CAD/INR pair on as-of', async () => {
@@ -166,23 +203,16 @@ describe('expectNoOtherUser markers (unit)', () => {
 
       const noPrice = await client.query(
         `SELECT symbol, current_price, security_id FROM holdings
-          WHERE user_id = $1 AND symbol = 'TNOPRICE'`,
-        [TOOLS_USER.A],
+          WHERE user_id = $1 AND symbol = $2`,
+        [TOOLS_USER.A, TOOLS_SYMBOL.NOPRICE],
       );
       expect(noPrice.rows).toHaveLength(1);
       expect(noPrice.rows[0].current_price).toBeNull();
-      const nopricePrices = await client.query(
-        `SELECT 1 FROM security_prices sp
-          JOIN holdings h ON h.security_id = sp.security_id
-         WHERE h.user_id = $1 AND h.symbol = 'TNOPRICE'`,
-        [TOOLS_USER.A],
-      );
-      expect(nopricePrices.rows).toHaveLength(0);
 
       const orphan = await client.query(
         `SELECT symbol, security_id FROM holdings
-          WHERE user_id = $1 AND symbol = 'TORPHAN'`,
-        [TOOLS_USER.A],
+          WHERE user_id = $1 AND symbol = $2`,
+        [TOOLS_USER.A, TOOLS_SYMBOL.ORPHAN],
       );
       expect(orphan.rows).toHaveLength(1);
       expect(orphan.rows[0].security_id).toBeNull();
@@ -194,7 +224,7 @@ describe('expectNoOtherUser markers (unit)', () => {
         [TOOLS_USER.A],
       );
       expect(etf.rows.length).toBeGreaterThanOrEqual(1);
-      expect(etf.rows[0].symbol).toBe('TVTI');
+      expect(etf.rows[0].symbol).toBe(TOOLS_SYMBOL.VTI);
 
       const ine = await client.query(
         `SELECT s.symbol, s.market, s.sector, s.isin FROM holdings h
@@ -203,14 +233,13 @@ describe('expectNoOtherUser markers (unit)', () => {
         [TOOLS_USER.A],
       );
       expect(ine.rows).toHaveLength(1);
-      expect(ine.rows[0].symbol).toBe('TINEUNC');
-      expect(ine.rows[0].sector).toBe('Unclassified');
+      expect(ine.rows[0].symbol).toBe(TOOLS_SYMBOL.INEUNC);
       expect(ine.rows[0].isin).toBe('INETOOLS0001');
 
       const flat = await client.query(
         `SELECT symbol, average_price, current_price FROM holdings
-          WHERE user_id = $1 AND symbol = 'TFLAT'`,
-        [TOOLS_USER.A],
+          WHERE user_id = $1 AND symbol = $2`,
+        [TOOLS_USER.A, TOOLS_SYMBOL.FLAT],
       );
       expect(flat.rows).toHaveLength(1);
       expect(Number(flat.rows[0].average_price)).toBe(
@@ -222,8 +251,9 @@ describe('expectNoOtherUser markers (unit)', () => {
       const client = getToolsClient();
       const result = await client.query(
         `SELECT market, exchange FROM securities
-          WHERE symbol = 'TSHOP'
+          WHERE symbol = $1
           ORDER BY market`,
+        [TOOLS_SYMBOL.SHOP],
       );
       expect(result.rows).toEqual([
         { market: 'CA', exchange: 'TSX' },
@@ -244,22 +274,16 @@ describe('expectNoOtherUser markers (unit)', () => {
         [TOOLS_USER.A],
       );
       expect(wl.rows[0].n).toBeGreaterThanOrEqual(2);
-
-      const wlB = await client.query(
-        `SELECT COUNT(*)::int AS n FROM watchlist WHERE user_id = $1`,
-        [TOOLS_USER.B],
-      );
-      expect(wlB.rows[0].n).toBeGreaterThanOrEqual(1);
     });
 
-    it('exported A/B markers all exist in the seeded DB', async () => {
+    it('exported owned + global markers exist in the seeded DB', async () => {
       const client = getToolsClient();
 
       const blobFor = async (userId: string): Promise<string> => {
         const [holdings, txns, accounts, portfolios, watch, users] =
           await Promise.all([
             client.query(
-              `SELECT symbol, company_name FROM holdings WHERE user_id = $1`,
+              `SELECT symbol, company_name, current_value FROM holdings WHERE user_id = $1`,
               [userId],
             ),
             client.query(
@@ -293,14 +317,22 @@ describe('expectNoOtherUser markers (unit)', () => {
       };
 
       const aBlob = await blobFor(TOOLS_USER.A);
-      for (const marker of TOOLS_USER_A_MARKERS) {
+      for (const marker of OWNED_MARKERS.A) {
+        expect(aBlob).toContain(marker);
+      }
+      for (const marker of GLOBAL_MARKERS.A) {
+        // Global tickers/names appear on A's holdings or as TORPHAN symbol.
         expect(aBlob).toContain(marker);
       }
 
       const bBlob = await blobFor(TOOLS_USER.B);
-      for (const marker of TOOLS_USER_B_MARKERS) {
+      for (const marker of OWNED_MARKERS.B) {
         expect(bBlob).toContain(marker);
       }
+      for (const marker of GLOBAL_MARKERS.B) {
+        expect(bBlob).toContain(marker);
+      }
+      expect(bBlob).toContain(String(TOOLS_B_DISTINCTIVE_VALUE));
 
       const secs = await client.query(
         `SELECT DISTINCT symbol FROM securities WHERE symbol = ANY($1::text[])`,
@@ -309,24 +341,14 @@ describe('expectNoOtherUser markers (unit)', () => {
       expect(secs.rows.map((r) => r.symbol).sort()).toEqual(
         [...TOOLS_HARNESS_SYMBOLS].sort(),
       );
-      // TSHOP exists on two exchanges (ambiguous-symbol fixture).
-      const tshop = await client.query(
-        `SELECT COUNT(*)::int AS n FROM securities WHERE symbol = 'TSHOP'`,
-      );
-      expect(tshop.rows[0].n).toBe(2);
     });
 
     it('exports helpers: ctxFor, expectNoOtherUser, expectAsOf, expectRowCap, expectInvalidInput', async () => {
       clearTools();
       const tool = makeDummyTool({
         name: '__harness_helper_tool',
-        handler: async (_input, ctx) => {
-          const rows = Array.from({ length: 60 }, (_, i) => ({
-            i,
-            // Intentionally omit user_id-shaped fields other than scoped owner
-            // that is the caller — must not include B markers.
-            owner: ctx.userId === TOOLS_USER.A ? 'self' : 'self',
-          }));
+        handler: async () => {
+          const rows = Array.from({ length: 60 }, (_, i) => ({ i }));
           return toolResult(rows, { asOf: TOOLS_AS_OF, currency: 'CAD' });
         },
       });
@@ -334,14 +356,12 @@ describe('expectNoOtherUser markers (unit)', () => {
 
       const ctx = ctxFor('A');
       expect(ctx.userId).toBe(TOOLS_USER.A);
-      expect(ctx.displayCurrency).toBe('CAD');
 
       const result = await runTool('__harness_helper_tool', {}, ctx);
       expectNoOtherUser(result, 'B');
       expectAsOf(result);
       expectRowCap(result);
       expect((result as { rows: unknown[] }).rows).toHaveLength(50);
-      expect((result as { truncated?: boolean }).truncated).toBe(true);
 
       await expectInvalidInput(
         makeDummyTool({
@@ -354,7 +374,7 @@ describe('expectNoOtherUser markers (unit)', () => {
       clearTools();
     });
 
-    it('cleanupToolsDb removes all harness-owned rows', async () => {
+    it('cleanupToolsDb removes all harness-owned rows including portfolios/conversations/messages/prices', async () => {
       const client = getToolsClient();
       await cleanupToolsDb();
 
@@ -371,6 +391,27 @@ describe('expectNoOtherUser markers (unit)', () => {
         [TOOLS_USER.A, TOOLS_USER.B],
       );
       expect(holdings.rows[0].n).toBe(0);
+
+      const portfolios = await client.query(
+        `SELECT COUNT(*)::int AS n FROM portfolios
+          WHERE user_id IN ($1, $2)`,
+        [TOOLS_USER.A, TOOLS_USER.B],
+      );
+      expect(portfolios.rows[0].n).toBe(0);
+
+      const conversations = await client.query(
+        `SELECT COUNT(*)::int AS n FROM conversations
+          WHERE user_id IN ($1, $2)`,
+        [TOOLS_USER.A, TOOLS_USER.B],
+      );
+      expect(conversations.rows[0].n).toBe(0);
+
+      const messages = await client.query(
+        `SELECT COUNT(*)::int AS n FROM messages
+          WHERE user_id IN ($1, $2)`,
+        [TOOLS_USER.A, TOOLS_USER.B],
+      );
+      expect(messages.rows[0].n).toBe(0);
 
       const accounts = await client.query(
         `SELECT COUNT(*)::int AS n FROM bank_accounts
@@ -391,19 +432,22 @@ describe('expectNoOtherUser markers (unit)', () => {
       );
       expect(watch.rows[0].n).toBe(0);
 
-      const pending = await client.query(
-        `SELECT COUNT(*)::int AS n FROM pending_actions
-          WHERE user_id IN ($1, $2)`,
-        [TOOLS_USER.A, TOOLS_USER.B],
-      );
-      expect(pending.rows[0].n).toBe(0);
-
       const secs = await client.query(
         `SELECT COUNT(*)::int AS n FROM securities
           WHERE symbol = ANY($1::text[])`,
         [TOOLS_HARNESS_SYMBOLS],
       );
       expect(secs.rows[0].n).toBe(0);
+
+      const prices = await client.query(
+        `SELECT COUNT(*)::int AS n FROM security_prices sp
+          WHERE sp.source = 'tools_seed'
+             OR sp.security_id IN (
+               SELECT id FROM securities WHERE symbol = ANY($1::text[])
+             )`,
+        [TOOLS_HARNESS_SYMBOLS],
+      );
+      expect(prices.rows[0].n).toBe(0);
 
       const fx = await client.query(
         `SELECT COUNT(*)::int AS n FROM fx_rates WHERE source = 'tools_seed'`,

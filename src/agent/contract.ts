@@ -98,6 +98,7 @@ export const ApiErrorCodeSchema = z.enum([
   'ACTION_EXPIRED',
   'ACTION_ALREADY_DECIDED',
   'UNKNOWN_SYMBOL',
+  'AMBIGUOUS_SYMBOL',
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
 

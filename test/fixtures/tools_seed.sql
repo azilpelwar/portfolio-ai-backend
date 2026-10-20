@@ -16,11 +16,13 @@
 -- -----------------------------------------------------------------------------
 INSERT INTO users (user_id, first_name, last_name, email) VALUES
   ('user_tools_a', 'Tools', 'Alpha', 'tools-a@example.test'),
-  ('user_tools_b', 'Tools', 'Beta',  'tools-b@example.test');
+  ('user_tools_b', 'Tools', 'Beta',  'tools-b@example.test'),
+  ('user_tools_cap', 'Tools', 'Cap',  'tools-cap@example.test');
 
 INSERT INTO portfolios (user_id, name, description) VALUES
   ('user_tools_a', 'A Portfolio', 'Tool harness user A'),
-  ('user_tools_b', 'B Portfolio', 'Tool harness user B');
+  ('user_tools_b', 'B Portfolio', 'Tool harness user B'),
+  ('user_tools_cap', 'Cap Portfolio', '51-holding truncation fixture');
 
 INSERT INTO conversations (user_id, title) VALUES
   ('user_tools_a', 'Harness A'),
@@ -62,9 +64,56 @@ JOIN (
     ('US', 'TVTI',    DATE '2026-10-15', 250.00::numeric, 249.00::numeric),
     ('IN', 'TINEUNC', DATE '2026-10-15', 100.00::numeric,  99.00::numeric),
     ('US', 'TFLAT',   DATE '2026-10-15',  50.00::numeric,  50.00::numeric),
-    ('US', 'BONLY',   DATE '2026-10-15',  25.00::numeric,  24.00::numeric)
+    -- Distinctive B-only price so a leak into A's totals is obvious (777777.77).
+    ('US', 'BONLY',   DATE '2026-10-15', 777777.77::numeric, 777777.00::numeric)
 ) AS d(market, symbol, price_date, close, prev_close)
   ON s.market = d.market AND s.symbol = d.symbol;
+
+-- ~260 weekday closes for US TAAPL (1Y downsample / price-history tests).
+INSERT INTO security_prices (security_id, price_date, close, prev_close, source)
+SELECT
+  s.id,
+  d::date,
+  (150 + (d::date - DATE '2025-10-16') * 0.15)::numeric,
+  (149.5 + (d::date - DATE '2025-10-16') * 0.15)::numeric,
+  'tools_seed'
+FROM securities s
+CROSS JOIN generate_series(DATE '2025-10-16', DATE '2026-10-15', INTERVAL '1 day') AS d
+WHERE s.market = 'US' AND s.symbol = 'TAAPL'
+  AND EXTRACT(ISODOW FROM d) < 6
+ON CONFLICT (security_id, price_date) DO NOTHING;
+
+-- ~60 weekday closes for other priced securities (net-worth history).
+INSERT INTO security_prices (security_id, price_date, close, prev_close, source)
+SELECT
+  s.id,
+  d::date,
+  CASE s.symbol
+    WHEN 'TSHOP' THEN CASE s.market WHEN 'US' THEN 70 ELSE 100 END
+    WHEN 'TINFY' THEN 1400
+    WHEN 'TVTI' THEN 240
+    WHEN 'TINEUNC' THEN 90
+    WHEN 'TFLAT' THEN 50
+    WHEN 'BONLY' THEN 22
+    ELSE 10
+  END::numeric
+    + (d::date - DATE '2026-07-15') * 0.05,
+  CASE s.symbol
+    WHEN 'TSHOP' THEN CASE s.market WHEN 'US' THEN 69.5 ELSE 99.5 END
+    WHEN 'TINFY' THEN 1395
+    WHEN 'TVTI' THEN 239.5
+    WHEN 'TINEUNC' THEN 89.5
+    WHEN 'TFLAT' THEN 50
+    WHEN 'BONLY' THEN 21.5
+    ELSE 9.5
+  END::numeric
+    + (d::date - DATE '2026-07-15') * 0.05,
+  'tools_seed'
+FROM securities s
+CROSS JOIN generate_series(DATE '2026-07-15', DATE '2026-10-15', INTERVAL '1 day') AS d
+WHERE s.symbol IN ('TSHOP', 'TINFY', 'TVTI', 'TINEUNC', 'TFLAT', 'BONLY')
+  AND EXTRACT(ISODOW FROM d) < 6
+ON CONFLICT (security_id, price_date) DO NOTHING;
 
 UPDATE securities s
 SET first_price_date = p.mn, last_price_date = p.mx, last_priced_at = '2026-10-15T20:00:00Z'
@@ -101,6 +150,28 @@ INSERT INTO fx_rates (base, quote, rate_date, rate, source) VALUES
   ('INR', 'USD', '2026-10-15', 0.01197605, 'tools_seed'),
   ('CAD', 'INR', '2026-10-15', 61.39705882, 'tools_seed'),
   ('INR', 'CAD', '2026-10-15', 0.01628743, 'tools_seed');
+
+-- Sparse USD→CAD / USD→INR filler so long price series have ≤5-day FX lookback.
+-- Fixture rows above win on conflict. Keep documented gap windows empty.
+INSERT INTO fx_rates (base, quote, rate_date, rate, source)
+SELECT
+  'USD', 'CAD', d::date,
+  (1.33000000 + (d::date - DATE '2025-10-16') * 0.00005)::numeric,
+  'tools_seed'
+FROM generate_series(DATE '2025-10-16', DATE '2026-10-15', INTERVAL '3 days') AS d
+WHERE d::date NOT BETWEEN DATE '2026-10-11' AND DATE '2026-10-12'
+  AND d::date NOT BETWEEN DATE '2026-09-21' AND DATE '2026-09-28'
+ON CONFLICT (base, quote, rate_date) DO NOTHING;
+
+INSERT INTO fx_rates (base, quote, rate_date, rate, source)
+SELECT
+  'USD', 'INR', d::date,
+  (82.00000000 + (d::date - DATE '2025-10-16') * 0.002)::numeric,
+  'tools_seed'
+FROM generate_series(DATE '2025-10-16', DATE '2026-10-15', INTERVAL '3 days') AS d
+WHERE d::date NOT BETWEEN DATE '2026-10-11' AND DATE '2026-10-12'
+  AND d::date NOT BETWEEN DATE '2026-09-21' AND DATE '2026-09-28'
+ON CONFLICT (base, quote, rate_date) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
 -- Holdings for user A (covers every seed edge case)
@@ -147,17 +218,88 @@ SELECT
 FROM portfolios p
 WHERE p.user_id = 'user_tools_a';
 
+-- Zero-quantity (closed) holding — excluded from value totals
+INSERT INTO holdings (
+  user_id, portfolio_id, symbol, company_name, shares, average_price, current_price,
+  currency, broker_source, security_id, total_invested, current_value
+)
+SELECT
+  'user_tools_a', p.id, 'TAAPL', 'Tools Apple closed lot', 0, 100.00, 190.00,
+  'USD', 'manual_closed', s.id, 0, 0
+FROM portfolios p
+JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
+WHERE p.user_id = 'user_tools_a';
+
 -- User B holdings (must never appear in A's tool results)
 INSERT INTO holdings (
   user_id, portfolio_id, symbol, company_name, shares, average_price, current_price,
   currency, broker_source, security_id, total_invested, current_value
 )
 SELECT
-  'user_tools_b', p.id, 'BONLY', 'Beta Only Corp', 100, 20.00, 25.00,
-  'USD', 'manual', s.id, 2000.00, 2500.00
+  'user_tools_b', p.id, 'BONLY', 'Beta Only Corp', 1, 700000.00, 777777.77,
+  'USD', 'manual', s.id, 700000.00, 777777.77
 FROM portfolios p
 JOIN securities s ON s.market = 'US' AND s.symbol = 'BONLY'
 WHERE p.user_id = 'user_tools_b';
+
+-- Link B's BONLY lot to a broker account so other-user accountId scoping is real.
+UPDATE holdings
+   SET broker_account_id = 'brk_tools_b'
+ WHERE user_id = 'user_tools_b'
+   AND symbol = 'BONLY';
+
+-- Cap user: 51 cheap lots (distinct broker_source) so default limit truncates.
+INSERT INTO holdings (
+  user_id, portfolio_id, symbol, company_name, shares, average_price, current_price,
+  currency, broker_source, security_id, total_invested, current_value
+)
+SELECT
+  'user_tools_cap',
+  p.id,
+  'TAAPL',
+  'Tools Apple Stand-in',
+  1::numeric,
+  1.00::numeric,
+  1.00::numeric,
+  'USD',
+  'cap_' || lpad(gs::text, 2, '0'),
+  s.id,
+  1.00,
+  1.00
+FROM portfolios p
+JOIN securities s ON s.market = 'US' AND s.symbol = 'TAAPL'
+CROSS JOIN generate_series(1, 51) AS gs
+WHERE p.user_id = 'user_tools_cap';
+
+-- Account-filter fixtures for A: broker_account_id on TAAPL; Plaid on TVTI.
+UPDATE holdings
+   SET broker_account_id = 'brk_tools_a'
+ WHERE user_id = 'user_tools_a'
+   AND symbol = 'TAAPL'
+   AND shares > 0;
+
+INSERT INTO plaid_items (
+  user_id, plaid_item_id, institution_name, access_token, status
+) VALUES (
+  'user_tools_a', 'item_tools_a', 'Harness Broker A', 'access-tools-a', 'active'
+);
+
+INSERT INTO plaid_accounts (
+  plaid_item_id, plaid_account_id, account_name, account_type, mask, currency
+)
+SELECT id, 'plaid_acc_tools_a', 'Harness Plaid A', 'brokerage', '1234', 'USD'
+  FROM plaid_items
+ WHERE plaid_item_id = 'item_tools_a';
+
+UPDATE holdings h
+   SET plaid_account_id = pa.id,
+       broker_source = 'plaid',
+       account_name = pa.account_name,
+       institution_name = 'Harness Broker A'
+  FROM plaid_accounts pa
+ WHERE pa.plaid_account_id = 'plaid_acc_tools_a'
+   AND h.user_id = 'user_tools_a'
+   AND h.symbol = 'TVTI';
 
 -- -----------------------------------------------------------------------------
 -- Bank account + ~20 transactions for user A; a few for B

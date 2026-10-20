@@ -58,6 +58,9 @@ export type ToolErrorResult = {
 
 export const TOOL_FAILED_MESSAGE = 'Data is temporarily unavailable.' as const;
 
+/** Default wall-clock budget for a single tool handler (ms). */
+export const TOOL_HANDLER_TIMEOUT_MS = 8_000;
+
 /** Matches userId / user_id (any casing) — forbidden on tool input schemas. */
 const USER_ID_KEY_RE = /^user_?id$/i;
 
@@ -90,6 +93,7 @@ function assertObjectStrictAndNoUserId(
   toolName: string,
   obj: z.ZodObject<z.ZodRawShape>,
   path: string,
+  seen: Set<z.ZodTypeAny>,
 ): void {
   const unknownKeys = obj._def.unknownKeys;
   if (unknownKeys !== 'strict') {
@@ -104,24 +108,95 @@ function assertObjectStrictAndNoUserId(
         `Tool "${toolName}": ${path} must not declare "${key}" (user identity comes from ToolContext)`,
       );
     }
+    walkToolSchema(toolName, field as z.ZodTypeAny, `${path}.${key}`, seen);
+  }
+}
 
-    const inner = unwrapZod(field as z.ZodTypeAny);
-    if (inner instanceof z.ZodObject) {
-      assertObjectStrictAndNoUserId(toolName, inner, `${path}.${key}`);
-    } else if (inner instanceof z.ZodArray) {
-      const elem = unwrapZod(inner._def.type as z.ZodTypeAny);
-      if (elem instanceof z.ZodObject) {
-        assertObjectStrictAndNoUserId(toolName, elem, `${path}.${key}[]`);
-      }
-    }
+/**
+ * Recurse through composite zod types. Nested ZodObjects must be `.strict()`
+ * and must not declare userId. Unsupported composites are rejected with a
+ * clear registration error (union / record / tuple / intersection / lazy /
+ * pipeline / discriminatedUnion are traversed when they wrap objects).
+ */
+function walkToolSchema(
+  toolName: string,
+  schema: z.ZodTypeAny,
+  path: string,
+  seen: Set<z.ZodTypeAny>,
+): void {
+  const inner = unwrapZod(schema);
+  if (seen.has(inner)) {
+    return;
+  }
+  seen.add(inner);
+
+  if (inner instanceof z.ZodObject) {
+    assertObjectStrictAndNoUserId(toolName, inner, path, seen);
+    return;
+  }
+  if (inner instanceof z.ZodArray) {
+    walkToolSchema(toolName, inner._def.type as z.ZodTypeAny, `${path}[]`, seen);
+    return;
+  }
+  if (inner instanceof z.ZodUnion || inner instanceof z.ZodDiscriminatedUnion) {
+    const options = inner._def.options as z.ZodTypeAny[];
+    options.forEach((opt, i) => {
+      walkToolSchema(toolName, opt, `${path}|${i}`, seen);
+    });
+    return;
+  }
+  if (inner instanceof z.ZodIntersection) {
+    walkToolSchema(
+      toolName,
+      inner._def.left as z.ZodTypeAny,
+      `${path}&left`,
+      seen,
+    );
+    walkToolSchema(
+      toolName,
+      inner._def.right as z.ZodTypeAny,
+      `${path}&right`,
+      seen,
+    );
+    return;
+  }
+  if (inner instanceof z.ZodTuple) {
+    const items = inner._def.items as z.ZodTypeAny[];
+    items.forEach((item, i) => {
+      walkToolSchema(toolName, item, `${path}[${i}]`, seen);
+    });
+    return;
+  }
+  if (inner instanceof z.ZodRecord) {
+    const valueType = inner._def.valueType as z.ZodTypeAny;
+    walkToolSchema(toolName, valueType, `${path}.value`, seen);
+    return;
+  }
+  if (inner instanceof z.ZodLazy) {
+    walkToolSchema(
+      toolName,
+      inner._def.getter() as z.ZodTypeAny,
+      `${path}.lazy`,
+      seen,
+    );
+    return;
+  }
+  // ZodPipeline from `.pipe()` — detect via typeName (class may vary by zod minor).
+  if (inner._def.typeName === 'ZodPipeline') {
+    const def = inner._def as { in: z.ZodTypeAny; out: z.ZodTypeAny };
+    walkToolSchema(toolName, def.in, `${path}.in`, seen);
+    walkToolSchema(toolName, def.out, `${path}.out`, seen);
+    return;
   }
 }
 
 /**
  * Enforce registry invariants on a tool's zod input (recursively):
  * - top-level must be a ZodObject
- * - every ZodObject (nested or array element) must be `.strict()`
+ * - every ZodObject (nested, array element, union member, …) must be `.strict()`
  * - no object may declare a `userId` / `user_id` field
+ * - composite schemas (union, record, tuple, intersection, lazy, pipeline)
+ *   are traversed so nested objects still get checked
  */
 export function assertStrictToolInput(
   toolName: string,
@@ -133,7 +208,25 @@ export function assertStrictToolInput(
       `Tool "${toolName}": input must be a zod object (got ${root._def.typeName})`,
     );
   }
-  assertObjectStrictAndNoUserId(toolName, root, 'input');
+  assertObjectStrictAndNoUserId(toolName, root, 'input', new Set());
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('TOOL_HANDLER_TIMEOUT'));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 /**
@@ -186,14 +279,21 @@ export function toBedrockToolSpecs(): BedrockToolSpec[] {
   });
 }
 
+export type RunToolOptions = {
+  /** Override {@link TOOL_HANDLER_TIMEOUT_MS} (tests may use a short budget). */
+  handlerTimeoutMs?: number;
+};
+
 /**
  * Look up a tool, validate input, run the handler.
  * Never throws: failures become structured `{ error: { code, message } }`.
+ * Handlers that exceed the timeout return TOOL_FAILED (generic message).
  */
 export async function runTool(
   name: string,
   rawInput: unknown,
   ctx: ToolContext,
+  options?: RunToolOptions,
 ): Promise<unknown> {
   const tool = tools.get(name);
   if (!tool) {
@@ -221,8 +321,10 @@ export async function runTool(
     } satisfies ToolErrorResult;
   }
 
+  const timeoutMs = options?.handlerTimeoutMs ?? TOOL_HANDLER_TIMEOUT_MS;
+
   try {
-    return await tool.handler(parsed.data, ctx);
+    return await withTimeout(tool.handler(parsed.data, ctx), timeoutMs);
   } catch {
     // Never leak SQL, stack traces, or driver text to the model.
     return {
