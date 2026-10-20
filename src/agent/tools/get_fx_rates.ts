@@ -6,6 +6,7 @@ import { DisplayCurrencySchema } from '../contract.js';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { toolResult } from './result.js';
+import { todayUtc } from './shared/dates.js';
 import { roundDisplay, toIsoDate } from './shared/footnotes.js';
 import {
   HISTORY_RANGE_VALUES,
@@ -38,15 +39,16 @@ async function handleGetFxRates(
   ctx: ToolContext,
 ): Promise<unknown> {
   return withReadOnlyTx(ctx.db, async (db) => {
+    const today = todayUtc();
     const asOfAnchor = await db.query(
       `SELECT COALESCE(
          (SELECT MAX(rate_date)::text FROM fx_rates),
-         to_char(CURRENT_DATE, 'YYYY-MM-DD')
+         $1::text
        ) AS d`,
+      [today],
     );
     const asOf = String(
-      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ??
-        new Date().toISOString().slice(0, 10),
+      (asOfAnchor.rows[0] as { d: string } | undefined)?.d ?? today,
     );
 
     const params: unknown[] = [];

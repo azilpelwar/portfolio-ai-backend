@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { TOOL_LABELS } from './labels.js';
 import type { ToolContext, ToolDefinition } from './registry.js';
 import { TOOL_RESULT_ROW_CAP, toolResult } from './result.js';
+import { todayUtc } from './shared/dates.js';
 import { withReadOnlyTx } from './shared/readOnly.js';
 
 export const getWatchlistInput = z.object({}).strict();
@@ -88,8 +89,7 @@ export async function getWatchlistHandler(
     if (priced.length > 0) {
       asOf = priced.reduce((max, d) => (d > max ? d : max), priced[0]!);
     } else {
-      const today = await db.query(`SELECT CURRENT_DATE::text AS as_of`);
-      asOf = String((today.rows[0] as { as_of: string }).as_of);
+      asOf = todayUtc();
     }
 
     const payload = toolResult(rows, { asOf });
