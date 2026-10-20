@@ -267,8 +267,8 @@ describe('expectNoOtherUser markers (unit)', () => {
         `SELECT COUNT(*)::int AS n FROM bank_transactions WHERE user_id = $1`,
         [TOOLS_USER.A],
       );
-      // 55 in-window numbered + 1 old + 1 injection description
-      expect(tx.rows[0].n).toBe(57);
+      // 55 numbered + inj + d30 + d31 + old
+      expect(tx.rows[0].n).toBe(59);
 
       const inWindow = await client.query(
         `SELECT COUNT(*)::int AS n FROM bank_transactions
@@ -277,7 +277,8 @@ describe('expectNoOtherUser markers (unit)', () => {
             AND transaction_date <= CURRENT_DATE`,
         [TOOLS_USER.A],
       );
-      expect(inWindow.rows[0].n).toBe(56);
+      // 55 numbered + inj + boundary-in (−30); old and −31 excluded
+      expect(inWindow.rows[0].n).toBe(57);
 
       const wl = await client.query(
         `SELECT s.symbol, w.note

@@ -64,6 +64,19 @@ type ProposeErr = {
     return result.rows[0]!.n;
   }
 
+  async function securityId(
+    market: string,
+    symbol: string,
+  ): Promise<number> {
+    const client = getToolsClient();
+    const result = await client.query<{ id: number }>(
+      `SELECT id FROM securities WHERE market = $1 AND symbol = $2`,
+      [market, symbol],
+    );
+    expect(result.rows).toHaveLength(1);
+    return Number(result.rows[0]!.id);
+  }
+
   async function pendingFor(userId: string) {
     const client = getToolsClient();
     return client.query<{
@@ -116,7 +129,9 @@ type ProposeErr = {
     expect(row.user_id).toBe(TOOLS_USER.A);
     expect(row.payload.symbol).toBe(TOOLS_SYMBOL.AAPL);
     expect(row.payload.note).toBe('want more');
-    expect(typeof row.payload.security_id).toBe('number');
+    expect(row.payload.security_id).toBe(
+      await securityId('US', TOOLS_SYMBOL.AAPL),
+    );
 
     const expiresMs = new Date(row.expires_at).getTime();
     const deltaMin = (expiresMs - Date.now()) / 60_000;
@@ -180,16 +195,36 @@ type ProposeErr = {
     expect((await pendingFor(TOOLS_USER.A)).rows).toHaveLength(0);
   });
 
-  it('suffixed retryAs resolves and writes one pending row', async () => {
-    const result = (await runTool(
+  it('TSHOP.TO writes CA security_id; TSHOP.NYSE writes US [B3]', async () => {
+    const caId = await securityId('CA', TOOLS_SYMBOL.SHOP);
+    const usId = await securityId('US', TOOLS_SYMBOL.SHOP);
+    expect(caId).not.toBe(usId);
+
+    const ca = (await runTool(
       'propose_add_to_watchlist',
       { symbol: 'TSHOP.TO' },
       ctxFor('A'),
     )) as ProposeOk;
-    expect(result.summary).toBe(`Add ${TOOLS_SYMBOL.SHOP} to your watchlist`);
-    const pending = await pendingFor(TOOLS_USER.A);
+    expect(ca.summary).toBe(`Add ${TOOLS_SYMBOL.SHOP} to your watchlist`);
+    let pending = await pendingFor(TOOLS_USER.A);
     expect(pending.rows).toHaveLength(1);
     expect(pending.rows[0]!.payload.symbol).toBe(TOOLS_SYMBOL.SHOP);
+    expect(pending.rows[0]!.payload.security_id).toBe(caId);
+
+    // Second propose in the same seed (distinct pending row).
+    const us = (await runTool(
+      'propose_add_to_watchlist',
+      { symbol: 'TSHOP.NYSE' },
+      ctxFor('A'),
+    )) as ProposeOk;
+    expect(us.summary).toBe(`Add ${TOOLS_SYMBOL.SHOP} to your watchlist`);
+    expect(us.pendingActionId).not.toBe(ca.pendingActionId);
+    pending = await pendingFor(TOOLS_USER.A);
+    expect(pending.rows).toHaveLength(2);
+    const usRow = pending.rows.find((r) => r.id === us.pendingActionId);
+    expect(usRow).toBeDefined();
+    expect(usRow!.payload.symbol).toBe(TOOLS_SYMBOL.SHOP);
+    expect(usRow!.payload.security_id).toBe(usId);
   });
 
   it('B never appears in A pending_actions (both directions)', async () => {

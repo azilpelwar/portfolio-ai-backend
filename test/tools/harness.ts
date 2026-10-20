@@ -378,7 +378,9 @@ export function expectRowCap(
 
   if (options.truncated === true) {
     expect(payload.truncated).toBe(true);
-    expect(payload.rows.length).toBe(TOOL_RESULT_ROW_CAP);
+    // May be an explicit limit < 50 (limit+1 pattern) or the default 50-row cap.
+    expect(payload.rows.length).toBeGreaterThan(0);
+    expect(payload.rows.length).toBeLessThanOrEqual(TOOL_RESULT_ROW_CAP);
     return;
   }
   if (options.truncated === false) {

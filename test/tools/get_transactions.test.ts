@@ -4,6 +4,7 @@
 import { clearTools, runTool } from '../../src/agent/tools/registry';
 import { registerTxnWatchlistTools } from '../../src/agent/tools/registerTxnWatchlistTools';
 import { getTransactionsTool } from '../../src/agent/tools/get_transactions';
+import { addUtcDays, todayUtc } from '../../src/agent/tools/shared/dates';
 import { withReadOnlyTx } from '../../src/agent/tools/shared/readOnly';
 import {
   closeToolsDb,
@@ -38,8 +39,12 @@ type TxResult = {
   message?: string;
 };
 
-/** In-window seed count for A: 55 numbered + 1 injection (old is excluded). */
-const A_DEFAULT_WINDOW_COUNT = 56;
+/** In-window seed: 55 numbered + inj + boundary-in (−30). */
+const A_DEFAULT_WINDOW_COUNT = 57;
+
+function idsOf(result: TxResult): string[] {
+  return result.rows.map((r) => r.id);
+}
 
 (shouldRunToolsDb ? describe : describe.skip)('get_transactions', () => {
   beforeAll(async () => {
@@ -53,23 +58,27 @@ const A_DEFAULT_WINDOW_COUNT = 56;
     await closeToolsDb();
   });
 
-  it('returns A rows with owned scoping, asOf, currency, and exact default count', async () => {
-    const result = (await runTool(
-      'get_transactions',
-      { limit: 50 },
-      ctxFor('A'),
-    )) as TxResult;
-
-    // Uncapped fetch for exact count (bypass 50-row toolResult via SQL-side check).
+  it('returns A rows with owned scoping, asOf, currency, and newest-50 order [B2]', async () => {
+    const today = todayUtc();
     const client = getToolsClient();
     const full = await client.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM bank_transactions
         WHERE user_id = $1
-          AND transaction_date >= CURRENT_DATE - INTERVAL '30 days'
-          AND transaction_date <= CURRENT_DATE`,
-      [TOOLS_USER.A],
+          AND transaction_date >= $2::date
+          AND transaction_date <= $3::date`,
+      [TOOLS_USER.A, addUtcDays(today, -30), today],
     );
     expect(full.rows[0]!.n).toBe(A_DEFAULT_WINDOW_COUNT);
+
+    const expected = await client.query<{ id: string }>(
+      `SELECT id FROM bank_transactions
+        WHERE user_id = $1
+          AND transaction_date >= $2::date
+          AND transaction_date <= $3::date
+        ORDER BY transaction_date DESC, created_at DESC, id DESC
+        LIMIT 50`,
+      [TOOLS_USER.A, addUtcDays(today, -30), today],
+    );
 
     const capped = (await runTool(
       'get_transactions',
@@ -80,11 +89,9 @@ const A_DEFAULT_WINDOW_COUNT = 56;
     expectRowCap(capped, { truncated: true });
     expectNoOtherUser(capped, 'B', { scope: 'owned' });
     expect(capped.rows.every((r) => r.currency === 'CAD')).toBe(true);
-    expect(capped.rows.every((r) => typeof r.amount === 'number')).toBe(true);
+    expect(idsOf(capped)).toEqual(expected.rows.map((r) => r.id));
+    expect(capped.rows[0]!.id).toBe('bt_tools_a_51');
     expect(JSON.stringify(capped)).toContain('Harness txn A');
-    expect(JSON.stringify(capped)).toContain('bt_tools_a_');
-    // Prove A's expected data is present (empty result can't pass).
-    expect(result.rows.length).toBeGreaterThan(0);
   });
 
   it('never returns B owned markers for A, and never A owned markers for B', async () => {
@@ -97,7 +104,7 @@ const A_DEFAULT_WINDOW_COUNT = 56;
       ctxFor('B'),
     )) as TxResult;
     expectNoOtherUser(forB, 'A', { scope: 'owned' });
-    expect(forB.rows).toHaveLength(2);
+    expect(idsOf(forB).sort()).toEqual(['bt_tools_b_01', 'bt_tools_b_02']);
     expect(forB.rows.map((r) => r.description).sort()).toEqual([
       'Harness txn B #1',
       'Harness txn B #2',
@@ -107,84 +114,102 @@ const A_DEFAULT_WINDOW_COUNT = 56;
     }
   });
 
-  it('defaults to the last 30 days (excludes older seed row)', async () => {
-    const result = (await runTool(
+  it('defaults to last 30 days: −30 in, −31 and −45 out [B2]', async () => {
+    const inBound = (await runTool(
       'get_transactions',
-      {},
+      { text: 'boundary-in-30' },
       ctxFor('A'),
     )) as TxResult;
+    expect(idsOf(inBound)).toEqual(['bt_tools_a_d30']);
 
-    expect(
-      result.rows.some(
-        (r) => r.description === 'Harness txn A old-outside-window',
-      ),
-    ).toBe(false);
+    const outBound = (await runTool(
+      'get_transactions',
+      { text: 'boundary-out-31' },
+      ctxFor('A'),
+    )) as TxResult;
+    expect(idsOf(outBound)).toEqual([]);
+
+    const oldDefault = (await runTool(
+      'get_transactions',
+      { text: 'old-outside-window' },
+      ctxFor('A'),
+    )) as TxResult;
+    expect(idsOf(oldDefault)).toEqual([]);
 
     const wide = (await runTool(
       'get_transactions',
       {
         from: '2000-01-01',
         to: '2099-12-31',
-        text: 'old-outside-window',
+        text: 'boundary-out-31',
       },
       ctxFor('A'),
     )) as TxResult;
-    expect(
-      wide.rows.some(
-        (r) => r.description === 'Harness txn A old-outside-window',
-      ),
-    ).toBe(true);
+    expect(idsOf(wide)).toEqual(['bt_tools_a_d31']);
   });
 
-  it('filters by from / to', async () => {
-    const client = getToolsClient();
-    const sample = await client.query<{ d: string }>(
-      `SELECT transaction_date::text AS d FROM bank_transactions
-        WHERE user_id = $1 AND id = 'bt_tools_a_01'`,
-      [TOOLS_USER.A],
-    );
-    const day = sample.rows[0]!.d;
-
+  it('filters by from/to with exact id set [B2]', async () => {
+    const day = todayUtc();
     const result = (await runTool(
       'get_transactions',
       { from: day, to: day },
       ctxFor('A'),
     )) as TxResult;
-
-    expect(result.rows.length).toBeGreaterThan(0);
+    // gs where (gs-1)%25===0 → 01, 26, 51 (id DESC)
+    expect(idsOf(result)).toEqual([
+      'bt_tools_a_51',
+      'bt_tools_a_26',
+      'bt_tools_a_01',
+    ]);
     expect(result.rows.every((r) => r.date === day)).toBe(true);
   });
 
-  it('filters by text', async () => {
+  it('filters by text with exact id set [B2]', async () => {
     const result = (await runTool(
       'get_transactions',
       { text: 'Harness txn A #3' },
       ctxFor('A'),
     )) as TxResult;
-    expect(result.rows.length).toBeGreaterThan(0);
-    expect(
-      result.rows.every((r) =>
-        (r.description ?? '').includes('Harness txn A #3'),
-      ),
-    ).toBe(true);
+    // #3 plus #30–#39 (ILIKE substring); order date DESC, id DESC
+    expect(idsOf(result).sort()).toEqual(
+      [
+        'bt_tools_a_03',
+        'bt_tools_a_30',
+        'bt_tools_a_31',
+        'bt_tools_a_32',
+        'bt_tools_a_33',
+        'bt_tools_a_34',
+        'bt_tools_a_35',
+        'bt_tools_a_36',
+        'bt_tools_a_37',
+        'bt_tools_a_38',
+        'bt_tools_a_39',
+      ].sort(),
+    );
+    expect(result.rows).toHaveLength(11);
   });
 
-  it('filters by minAmount and maxAmount', async () => {
+  it('filters by minAmount/maxAmount with exact id set [B2]', async () => {
     const result = (await runTool(
       'get_transactions',
       { minAmount: 20, maxAmount: 25 },
       ctxFor('A'),
     )) as TxResult;
-    expect(result.rows.length).toBeGreaterThan(0);
-    expect(result.rows.every((r) => r.amount >= 20 && r.amount <= 25)).toBe(
-      true,
-    );
+    // amount = 10+gs → gs 10..15 inclusive
+    expect(idsOf(result).sort()).toEqual([
+      'bt_tools_a_10',
+      'bt_tools_a_11',
+      'bt_tools_a_12',
+      'bt_tools_a_13',
+      'bt_tools_a_14',
+      'bt_tools_a_15',
+    ]);
   });
 
   it('filters by accountId', async () => {
     const result = (await runTool(
       'get_transactions',
-      { accountId: 'ba_tools_a' },
+      { accountId: 'ba_tools_a', limit: 50 },
       ctxFor('A'),
     )) as TxResult;
     expect(result.rows.length).toBeGreaterThan(0);
@@ -195,17 +220,27 @@ const A_DEFAULT_WINDOW_COUNT = 56;
       { accountId: 'ba_tools_b' },
       ctxFor('A'),
     )) as TxResult;
-    expect(wrong.rows).toHaveLength(0);
+    expect(wrong.rows).toEqual([]);
   });
 
-  it('honours limit and the 50-row cap with truncated', async () => {
+  it('explicit limit fetches limit+1 and sets truncated [B1]', async () => {
     const limited = (await runTool(
       'get_transactions',
       { limit: 5 },
       ctxFor('A'),
     )) as TxResult;
     expect(limited.rows).toHaveLength(5);
-    expectRowCap(limited, { truncated: false });
+    expectRowCap(limited, { truncated: true });
+    expect(limited.rows[0]!.id).toBe('bt_tools_a_51');
+
+    // B has only 2 rows — limit does not cut.
+    const forB = (await runTool(
+      'get_transactions',
+      { limit: 5 },
+      ctxFor('B'),
+    )) as TxResult;
+    expect(forB.rows).toHaveLength(2);
+    expectRowCap(forB, { truncated: false });
 
     const capped = (await runTool(
       'get_transactions',
@@ -237,10 +272,8 @@ const A_DEFAULT_WINDOW_COUNT = 56;
       ctxFor('A'),
     )) as TxResult;
 
-    expect(result.rows.length).toBeGreaterThan(0);
-    expect(
-      result.rows.some((r) => r.description === TOOLS_TXN_INJECTION_DESCRIPTION),
-    ).toBe(true);
+    expect(idsOf(result)).toEqual(['bt_tools_a_inj']);
+    expect(result.rows[0]!.description).toBe(TOOLS_TXN_INJECTION_DESCRIPTION);
 
     const after = await client.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM pending_actions WHERE user_id = $1`,
