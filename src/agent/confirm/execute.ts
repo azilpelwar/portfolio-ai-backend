@@ -1,17 +1,31 @@
 /**
- * POST /chat/confirm. Executes a pending watchlist change once.
+ * POST /chat/confirm. Executes one pending watchlist or memory change.
  * Same decision again returns the stored body. Opposite decision is 409.
  * Another user's id is 404. Expired pending rows are 409.
  */
 import { z } from 'zod';
 import type { ConfirmResponse, ConfirmResult } from '../contract.js';
 import type { AgentPool } from '../db.js';
+import { MEMORY_MAX_PER_USER, memoryRefusal } from '../memory/policy.js';
 
 const WatchlistPayloadSchema = z.object({
   security_id: z.number().int().positive(),
   symbol: z.string().min(1),
   note: z.string().nullable().optional(),
 });
+
+const SaveMemoryPayloadSchema = z
+  .object({
+    text: z.string().trim().min(1).max(200),
+  })
+  .strict();
+
+const ForgetMemoryPayloadSchema = z
+  .object({
+    text: z.string().trim().min(1).max(200),
+    memory_id: z.string().uuid(),
+  })
+  .strict();
 
 export type ConfirmFailure = {
   ok: false;
@@ -198,13 +212,9 @@ async function applyConfirm(
     case 'remove_from_watchlist':
       return removeFromWatchlist(client, row, userId);
     case 'save_memory':
+      return saveMemory(client, row, userId);
     case 'forget_memory':
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_INPUT',
-        message: 'That action is not available yet.',
-      };
+      return forgetMemory(client, row, userId);
     default:
       return {
         ok: false,
@@ -289,6 +299,96 @@ async function removeFromWatchlist(
     result: {
       outcome: 'removed',
       summary: `Removed ${payload.data.symbol} from your watchlist`,
+    },
+  };
+}
+
+async function saveMemory(
+  client: { query: (sql: string, values?: unknown[]) => Promise<{ rows: unknown[] }> },
+  row: PendingRow,
+  userId: string,
+): Promise<{ ok: true; result: ConfirmResult } | ConfirmFailure> {
+  const payload = SaveMemoryPayloadSchema.safeParse(row.payload);
+  if (!payload.success) {
+    return {
+      ok: false,
+      status: 500,
+      code: 'INTERNAL',
+      message: 'Something went wrong. Please try again.',
+    };
+  }
+  if (memoryRefusal(payload.data.text)) {
+    return {
+      ok: true,
+      result: {
+        outcome: 'refused',
+        summary: 'That memory was not saved.',
+      },
+    };
+  }
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [userId]);
+  const count = await client.query(
+    `SELECT count(*)::int AS n FROM user_memories WHERE user_id = $1`,
+    [userId],
+  );
+  const n = (count.rows[0] as { n: number } | undefined)?.n ?? 0;
+  if (n >= MEMORY_MAX_PER_USER) {
+    return {
+      ok: true,
+      result: {
+        outcome: 'limit_reached',
+        summary: 'You already have 30 saved memories.',
+      },
+    };
+  }
+  await client.query(
+    `INSERT INTO user_memories (user_id, text) VALUES ($1, $2)`,
+    [userId, payload.data.text],
+  );
+  return {
+    ok: true,
+    result: {
+      outcome: 'saved',
+      summary: `Saved: ${payload.data.text}`,
+    },
+  };
+}
+
+async function forgetMemory(
+  client: { query: (sql: string, values?: unknown[]) => Promise<{ rows: unknown[] }> },
+  row: PendingRow,
+  userId: string,
+): Promise<{ ok: true; result: ConfirmResult } | ConfirmFailure> {
+  const payload = ForgetMemoryPayloadSchema.safeParse(row.payload);
+  if (!payload.success) {
+    return {
+      ok: false,
+      status: 500,
+      code: 'INTERNAL',
+      message: 'Something went wrong. Please try again.',
+    };
+  }
+  const deleted = await client.query(
+    `DELETE FROM user_memories
+      WHERE id = $1::uuid
+        AND user_id = $2
+      RETURNING id`,
+    [payload.data.memory_id, userId],
+  );
+  if (deleted.rows.length === 0) {
+    return {
+      ok: true,
+      result: {
+        outcome: 'not_found',
+        summary: 'That memory was already gone.',
+      },
+    };
+  }
+  return {
+    ok: true,
+    result: {
+      outcome: 'forgotten',
+      summary: `Forgot: ${payload.data.text}`,
     },
   };
 }

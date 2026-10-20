@@ -99,8 +99,14 @@ export { buildChart, chartPointCount } from '../charts/buildChart.js';
 export { registerSearchTools } from './registerSearchTools.js';
 export { searchKnowledgeTool } from './search_knowledge.js';
 export { searchTransactionsTool } from './search_transactions.js';
+export { registerMemoryTools } from './registerMemoryTools.js';
+export {
+  proposeForgetMemoryTool,
+  proposeSaveMemoryTool,
+} from './propose_memory.js';
 
 import { registerChartTools } from './registerChartTools.js';
+import { registerMemoryTools } from './registerMemoryTools.js';
 import { registerReadTools } from './registerReadTools.js';
 import { registerSearchTools } from './registerSearchTools.js';
 import { registerTxnWatchlistTools } from './registerTxnWatchlistTools.js';
@@ -110,3 +116,4 @@ registerReadTools();
 registerTxnWatchlistTools();
 registerChartTools();
 registerSearchTools();
+registerMemoryTools();

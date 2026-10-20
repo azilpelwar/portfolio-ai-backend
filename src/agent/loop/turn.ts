@@ -12,6 +12,7 @@ import type {
 } from '../contract.js';
 import { ActionTypeSchema } from '../contract.js';
 import { writeNdjsonLine } from '../ndjson.js';
+import { loadUserMemories } from '../memory/load.js';
 import {
   PROPOSE_TOOL_LABEL,
   TOOL_LABELS,
@@ -296,7 +297,8 @@ export async function runChatTurn(args: {
       }, deps.heartbeatMs);
       heartbeat.unref?.();
 
-      const system = buildSystemPrompt(args.displayCurrency);
+      const memories = await loadUserMemories(deps.db, args.userId);
+      const system = buildSystemPrompt(args.displayCurrency, memories);
       let round = 0;
       const maxRounds = MAX_TOOL_CALLS + 2;
 
