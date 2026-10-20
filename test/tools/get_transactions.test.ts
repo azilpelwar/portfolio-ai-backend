@@ -77,10 +77,8 @@ const A_DEFAULT_WINDOW_COUNT = 56;
       ctxFor('A'),
     )) as TxResult;
     expectAsOf(capped);
-    expectRowCap(capped);
+    expectRowCap(capped, { truncated: true });
     expectNoOtherUser(capped, 'B', { scope: 'owned' });
-    expect(capped.rows).toHaveLength(50);
-    expect(capped.truncated).toBe(true);
     expect(capped.rows.every((r) => r.currency === 'CAD')).toBe(true);
     expect(capped.rows.every((r) => typeof r.amount === 'number')).toBe(true);
     expect(JSON.stringify(capped)).toContain('Harness txn A');
@@ -207,16 +205,14 @@ const A_DEFAULT_WINDOW_COUNT = 56;
       ctxFor('A'),
     )) as TxResult;
     expect(limited.rows).toHaveLength(5);
-    expect(limited.truncated).toBeUndefined();
+    expectRowCap(limited, { truncated: false });
 
     const capped = (await runTool(
       'get_transactions',
       {},
       ctxFor('A'),
     )) as TxResult;
-    expectRowCap(capped);
-    expect(capped.rows).toHaveLength(50);
-    expect(capped.truncated).toBe(true);
+    expectRowCap(capped, { truncated: true });
   });
 
   it('rejects invalid input (incl. securityId / userId)', async () => {

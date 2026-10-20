@@ -1,7 +1,10 @@
 /**
  * resolveSymbol against the seeded harness.
  */
-import { resolveSymbol } from '../../../src/agent/tools/shared/symbols';
+import {
+  normalizeSymbolInput,
+  resolveSymbol,
+} from '../../../src/agent/tools/shared/symbols';
 import {
   closeToolsDb,
   ctxFor,
@@ -86,5 +89,46 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.code).toBe('UNKNOWN_SYMBOL');
+  });
+
+  it('does not treat % / _ as ILIKE wildcards in name prefix [N5]', async () => {
+    const percent = await resolveSymbol(db(), '%');
+    expect(percent.ok).toBe(false);
+    if (!percent.ok) {
+      expect(percent.error.code).toBe('UNKNOWN_SYMBOL');
+    }
+
+    const underscore = await resolveSymbol(db(), '_');
+    expect(underscore.ok).toBe(false);
+    if (!underscore.ok) {
+      expect(underscore.error.code).toBe('UNKNOWN_SYMBOL');
+    }
+  });
+
+  it.each([
+    ['TINFY.NS', 'IN'],
+    ['TINFY.NSE', 'IN'],
+    ['TINFY.BO', 'IN'],
+  ] as const)(
+    'resolves %s to the IN listing [N13]',
+    async (ticker, market) => {
+      const result = await resolveSymbol(db(), ticker);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.security.symbol).toBe(TOOLS_SYMBOL.INFY);
+      expect(result.security.market).toBe(market);
+    },
+  );
+
+  it('returns UNKNOWN for TINFY.TO (wrong-market suffix) [N13]', async () => {
+    const result = await resolveSymbol(db(), `${TOOLS_SYMBOL.INFY}.TO`);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('UNKNOWN_SYMBOL');
+  });
+
+  it('maps .V exchange suffix to CA market hint [N13]', () => {
+    expect(normalizeSymbolInput('FAKE.V').marketHint).toBe('CA');
+    expect(normalizeSymbolInput('FAKE.TRV').marketHint).toBe('CA');
   });
 });

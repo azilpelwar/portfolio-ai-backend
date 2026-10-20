@@ -56,7 +56,7 @@ type WlResult = {
     )) as WlResult;
 
     expectAsOf(result);
-    expectRowCap(result);
+    expectRowCap(result, { truncated: false });
     expectNoOtherUser(result, 'B', { scope: 'owned' });
 
     expect(result.rows).toHaveLength(2);
