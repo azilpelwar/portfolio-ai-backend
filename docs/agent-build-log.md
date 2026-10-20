@@ -126,5 +126,26 @@ None for M5.
 
 None for M6.
 
+## M7 — knowledge base and hybrid transaction search
+
+- **Commits:** `e5b37cc` `feat(m7): pgvector knowledge base and hybrid transaction search` through `c80987c` `test(m7): knowledge drafts, hybrid search, and eval cases 17-20`.
+
+- **Migration `005_pgvector_search.sql`:** `vector` extension, `kb_documents`, `kb_chunks` (1,024 dims), `bank_transactions.description_tsv` plus a trigger, `description_embedding`. CI Postgres image is now `pgvector/pgvector:pg16` because `postgres:16` does not ship the extension.
+- **Corpus:** eight drafts in `kb/` (TFSA, RRSP, FHSA, NRE/NRO, net worth, profit and loss, day change, FX). Each file says draft — Ankur to approve. No tax advice and no contribution-limit numbers.
+- **Tools:** `search_knowledge` (cosine, top 5, titles) and `search_transactions` (tsvector + pgvector, reciprocal rank fusion, top 20, user-scoped).
+- **Scripts:** `yarn kb:ingest` and `yarn kb:backfill-transactions`. Both call Titan Text Embeddings v2 unless `EMBED_FAKE=1`. Tests stub the embedder and never call Bedrock.
+- **Evals:** cases 17–20 are on the mock. The coffee case's SQL proof is `coffee search finds the merchant rows that do not say coffee` once pgvector is present.
+- **No new npm dependency.** New model id `amazon.titan-embed-text-v2:0` (InvokeModel, already on the role).
+
+### Flagged for Ankur
+
+- The throwaway Postgres on this machine is 14 and has no pgvector. `test/agent/search.test.ts` fails there until that server can `CREATE EXTENSION vector`. CI applies migration 005 on the pgvector image.
+- Homebrew's pgvector formula builds against PostgreSQL 18, not this 14 cluster, so it was not installed.
+
+### Questions for Ankur
+
+None for M7.
+
+
 
 
