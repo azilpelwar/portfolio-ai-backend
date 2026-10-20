@@ -15,16 +15,36 @@ describe('contract (page 3)', () => {
     ]);
   });
 
-  it('done.stopReason allows max_tokens (page 5)', () => {
-    expect(StopReasonSchema.parse('max_tokens')).toBe('max_tokens');
-    expect(StopReasonSchema.parse('end_turn')).toBe('end_turn');
-    expect(
-      DoneEventSchema.parse({
-        type: 'done',
-        seq: 1,
-        stopReason: 'max_tokens',
-      }),
-    ).toEqual({ type: 'done', seq: 1, stopReason: 'max_tokens' });
+  describe('done.stopReason (#11)', () => {
+    it('accepts exactly the four page-3 values', () => {
+      expect(StopReasonSchema.options).toEqual([
+        'end_turn',
+        'max_tokens',
+        'content_filtered',
+        'error',
+      ]);
+      for (const stopReason of StopReasonSchema.options) {
+        expect(StopReasonSchema.parse(stopReason)).toBe(stopReason);
+        expect(
+          DoneEventSchema.parse({
+            type: 'done',
+            seq: 1,
+            stopReason,
+          }),
+        ).toEqual({ type: 'done', seq: 1, stopReason });
+      }
+    });
+
+    it('rejects tool_use (never a done value)', () => {
+      expect(StopReasonSchema.safeParse('tool_use').success).toBe(false);
+      expect(
+        DoneEventSchema.safeParse({
+          type: 'done',
+          seq: 1,
+          stopReason: 'tool_use',
+        }).success,
+      ).toBe(false);
+    });
   });
 
   describe('ChatRequestSchema message', () => {

@@ -26,13 +26,23 @@ export const ActionTypeSchema = z.enum([
 export type ActionType = z.infer<typeof ActionTypeSchema>;
 
 /**
- * done.stopReason (page 3 field; page 5: max_tokens is first-class, no error event).
- * Includes common Converse stop reasons used by the agent loop.
+ * done.stopReason values (page 3, decided 2026-10-19, frontend #11):
+ * `end_turn` | `max_tokens` | `content_filtered` | `error`.
+ *
+ * - `end_turn` — normal finish (Bedrock `end_turn` / `stop_sequence`; also when
+ *   the tool limit was hit and the model answered with what it had).
+ * - `max_tokens` — answer cut short; backend already streamed the cut-short note.
+ * - `content_filtered` — Bedrock `content_filtered` / `guardrail_intervened`.
+ * - `error` — turn ended after a stream `error` event.
+ *
+ * `tool_use` never appears in `done` (the agent loop continues). A client Stop
+ * or dropped connection produces no `done` event.
  */
 export const StopReasonSchema = z.enum([
   'end_turn',
-  'tool_use',
   'max_tokens',
+  'content_filtered',
+  'error',
 ]);
 export type StopReason = z.infer<typeof StopReasonSchema>;
 
