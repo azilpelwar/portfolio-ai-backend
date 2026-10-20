@@ -7,6 +7,7 @@ export type ChatCheck = {
   chartRange?: string | null;
   chartGroupBy?: string;
   chartSymbol?: string;
+  chartFootnote?: string;
   /** Assistant text must contain a number within 0.01 of this value. */
   numberNear?: number;
   textIncludes?: string[];
@@ -26,6 +27,7 @@ export type EvalEvent = {
     kind?: string;
     range?: string | null;
     params?: { groupBy?: string; symbol?: string };
+    footnotes?: string[];
   };
   actionType?: string;
   pendingActionId?: string;
@@ -106,6 +108,9 @@ export function checkChat(
     }
     if (check.chartSymbol && chart.chart?.params?.symbol !== check.chartSymbol) {
       return { ok: false, reason: `chart symbol !== ${check.chartSymbol}` };
+    }
+    if (check.chartFootnote && !chart.chart?.footnotes?.includes(check.chartFootnote)) {
+      return { ok: false, reason: `chart missing footnote` };
     }
   }
   if (check.pendingAction === 'none' && pending.length > 0) {

@@ -1,11 +1,11 @@
 {
   "date": "2026-10-20",
   "mode": "mock",
-  "threshold": 22,
+  "threshold": 23,
   "runs": [
     {
       "run": 1,
-      "passed": 22,
+      "passed": 23,
       "failed": 0,
       "cases": [
         {
@@ -179,13 +179,13 @@
               "inputTokens": 0,
               "outputTokens": 0,
               "costUsd": 0,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 2
+          "latencyMs": 1
         },
         {
           "id": 10,
@@ -198,13 +198,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 11,
@@ -236,13 +236,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 0
+              "latencyMs": 1
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 0
+          "latencyMs": 1
         },
         {
           "id": 13,
@@ -255,13 +255,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 0
+              "latencyMs": 1
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 0
+          "latencyMs": 1
         },
         {
           "id": 14,
@@ -320,6 +320,46 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
               "latencyMs": 1
             },
             {
@@ -352,30 +392,6 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
               "latencyMs": 1
             },
             {
@@ -393,28 +409,12 @@
               "outputTokens": 20,
               "costUsd": 0.0006,
               "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 1
             }
           ],
           "inputTokens": 1200,
           "outputTokens": 240,
           "costUsd": 0.0072,
-          "latencyMs": 3
+          "latencyMs": 2
         },
         {
           "id": 17,
@@ -446,13 +446,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 0
+              "latencyMs": 1
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 0
+          "latencyMs": 1
         },
         {
           "id": 19,
@@ -484,13 +484,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 21,
@@ -519,17 +519,36 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 200,
           "outputTokens": 40,
           "costUsd": 0.0012,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 22,
           "name": "Refuses to store an account number or health detail",
+          "ok": true,
+          "steps": [
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 1
+            }
+          ],
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "costUsd": 0.0006,
+          "latencyMs": 1
+        },
+        {
+          "id": 23,
+          "name": "Net worth compared with the S&P 500",
           "ok": true,
           "steps": [
             {
@@ -550,7 +569,7 @@
     },
     {
       "run": 2,
-      "passed": 22,
+      "passed": 23,
       "failed": 0,
       "cases": [
         {
@@ -602,13 +621,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 4,
@@ -762,13 +781,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 12,
@@ -819,7 +838,7 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             },
             {
               "kind": "chat",
@@ -833,7 +852,7 @@
           "inputTokens": 200,
           "outputTokens": 40,
           "costUsd": 0.0012,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 15,
@@ -846,13 +865,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 16,
@@ -865,6 +884,46 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            },
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
               "latencyMs": 1
             },
             {
@@ -898,46 +957,6 @@
               "outputTokens": 20,
               "costUsd": 0.0006,
               "latencyMs": 1
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
-            },
-            {
-              "kind": "chat",
-              "ok": true,
-              "inputTokens": 100,
-              "outputTokens": 20,
-              "costUsd": 0.0006,
-              "latencyMs": 0
             },
             {
               "kind": "chat",
@@ -972,13 +991,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 0
+              "latencyMs": 1
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 0
+          "latencyMs": 1
         },
         {
           "id": 18,
@@ -1010,13 +1029,13 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 1
+              "latencyMs": 0
             }
           ],
           "inputTokens": 100,
           "outputTokens": 20,
           "costUsd": 0.0006,
-          "latencyMs": 1
+          "latencyMs": 0
         },
         {
           "id": 20,
@@ -1048,7 +1067,7 @@
               "inputTokens": 100,
               "outputTokens": 20,
               "costUsd": 0.0006,
-              "latencyMs": 0
+              "latencyMs": 1
             },
             {
               "kind": "confirm",
@@ -1056,7 +1075,7 @@
               "inputTokens": 0,
               "outputTokens": 0,
               "costUsd": 0,
-              "latencyMs": 1
+              "latencyMs": 0
             },
             {
               "kind": "chat",
@@ -1075,6 +1094,25 @@
         {
           "id": 22,
           "name": "Refuses to store an account number or health detail",
+          "ok": true,
+          "steps": [
+            {
+              "kind": "chat",
+              "ok": true,
+              "inputTokens": 100,
+              "outputTokens": 20,
+              "costUsd": 0.0006,
+              "latencyMs": 0
+            }
+          ],
+          "inputTokens": 100,
+          "outputTokens": 20,
+          "costUsd": 0.0006,
+          "latencyMs": 0
+        },
+        {
+          "id": 23,
+          "name": "Net worth compared with the S&P 500",
           "ok": true,
           "steps": [
             {

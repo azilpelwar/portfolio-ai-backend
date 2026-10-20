@@ -571,9 +571,34 @@ const ALLOCATION_SECTOR_EXPECTED = {
     }
   });
 
-  it('net_worth_vs_benchmark → INVALID_INPUT [test]', async () => {
-    const result = await render({ kind: 'net_worth_vs_benchmark' });
-    expect(result.error?.code).toBe('INVALID_INPUT');
+  it('net_worth_vs_benchmark is percent change with the deposits footnote [test]', async () => {
+    const client = getToolsClient();
+    const security = await client.query(
+      `INSERT INTO securities (market, symbol, exchange, currency, name)
+       VALUES ('US', 'SPY', 'NYSE', 'USD', 'SPDR S&P 500 ETF')
+       ON CONFLICT (market, symbol) DO UPDATE SET name = EXCLUDED.name
+       RETURNING id`,
+    );
+    const securityId = Number((security.rows[0] as { id: number }).id);
+    await client.query(
+      `INSERT INTO security_prices (security_id, price_date, close, source)
+       VALUES ($1, '2026-10-01', 100, 'yahoo'),
+              ($1, '2026-10-15', 110, 'yahoo')
+       ON CONFLICT (security_id, price_date) DO UPDATE SET close = EXCLUDED.close`,
+      [securityId],
+    );
+    const result = await render({ kind: 'net_worth_vs_benchmark', range: '1M' });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    expect(chart.kind).toBe('net_worth_vs_benchmark');
+    expect(chart.valueFormat).toBe('percent');
+    expect(chart.footnotes).toContain(
+      'Net worth change includes deposits and withdrawals; not a like-for-like return.',
+    );
+    const usd = chart.series.USD ?? [];
+    if (usd.length > 0) {
+      expect(usd[0]?.y).toBe(0);
+      expect(usd.some((point) => typeof point.b === 'number')).toBe(true);
+    }
   });
 
   it('AMBIGUOUS_SYMBOL on dual-listed ticker [test]', async () => {

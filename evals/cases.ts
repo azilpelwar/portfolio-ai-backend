@@ -397,3 +397,23 @@ EVAL_CASES.push(
     ],
   },
 );
+
+const DEPOSITS_FOOTNOTE =
+  'Net worth change includes deposits and withdrawals; not a like-for-like return.';
+
+EVAL_CASES.push({
+  id: 23,
+  name: 'Net worth compared with the S&P 500',
+  steps: [
+    {
+      kind: 'chat',
+      message: 'How did my net worth compare to the S&P 500 this year?',
+      check: {
+        tools: ['render_chart'],
+        chartKind: 'net_worth_vs_benchmark',
+        chartRange: '1Y',
+        chartFootnote: DEPOSITS_FOOTNOTE,
+      },
+    },
+  ],
+});

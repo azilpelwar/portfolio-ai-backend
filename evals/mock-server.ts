@@ -13,6 +13,7 @@ type Script = {
     symbol?: string;
   };
   pending?: 'add_to_watchlist' | 'save_memory' | 'forget_memory';
+  footnote?: string;
 };
 
 const AS_OF = '2026-10-15';
@@ -42,6 +43,7 @@ function scriptFor(message: string): Script {
     ...(check.pendingAction && check.pendingAction !== 'none'
       ? { pending: check.pendingAction }
       : {}),
+    ...(check.chartFootnote ? { footnote: check.chartFootnote } : {}),
   };
 }
 
@@ -107,6 +109,7 @@ function scriptedText(message: string, check: ChatCheck): string {
 function chartEvent(
   seq: number,
   chart: NonNullable<Script['chart']>,
+  footnote?: string,
 ): Record<string, unknown> {
   return {
     type: 'chart',
@@ -126,7 +129,10 @@ function chartEvent(
       series: { CAD: [{ x: AS_OF, y: 1 }] },
       valueFormat: 'currency',
       asOf: AS_OF,
-      footnotes: chart.kind === 'allocation' ? ['ETF / Fund'] : [],
+      footnotes: [
+        ...(chart.kind === 'allocation' ? ['ETF / Fund'] : []),
+        ...(footnote ? [footnote] : []),
+      ],
     },
   };
 }
@@ -250,7 +256,7 @@ async function handleChat(
     lines.push({ type: 'tool_end', seq: seq++, toolCallId: randomUUID(), status: 'ok', ms: 1 });
   }
   if (script.chart) {
-    lines.push(chartEvent(seq++, script.chart));
+    lines.push(chartEvent(seq++, script.chart, script.footnote));
   }
   if (script.pending) {
     const pendingActionId = randomUUID();

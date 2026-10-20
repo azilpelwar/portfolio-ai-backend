@@ -127,12 +127,11 @@ function eventFor(
     });
   });
 
-  it('400 INVALID_INPUT for bad query / range / groupBy / benchmark / fx [B5]', async () => {
+  it('400 INVALID_INPUT for bad query / range / groupBy / fx [B5]', async () => {
     const cases: Array<Record<string, string>> = [
       { kind: 'not_a_kind' },
       { kind: 'net_worth', range: '2Y' },
       { kind: 'allocation' },
-      { kind: 'net_worth_vs_benchmark' },
       { kind: 'fx_rate', symbol: 'USDINR' },
     ];
     for (const query of cases) {
