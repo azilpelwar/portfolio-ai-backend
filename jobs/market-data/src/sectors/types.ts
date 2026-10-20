@@ -96,14 +96,46 @@ export interface SourceFetchResult {
   tmxOrigin?: TmxSnapshotOrigin;
 }
 
+/** Per-source classify summary (dry-run and apply). */
+export interface SourceClassifyStats {
+  source: SectorSource;
+  status: 'ok' | 'failed' | 'missing';
+  rowsParsed: number;
+  matched: number;
+  byRule: Record<string, number>;
+  /** India ISIN rule-3 hits attributed to `nse` (0 for other sources). */
+  indiaIsinMatches: number;
+  skipped: number;
+  skipReason?: string;
+  unmappedLabels: string[];
+  nameSuggestions: number;
+}
+
+export interface SkippedSecurity {
+  id: number;
+  market: string;
+  symbol: string;
+  source: SectorSource;
+  reason: string;
+}
+
 export interface ClassifyReport {
   mode: ClassifyMode;
   dryRun: boolean;
   considered: number;
   updated: number;
   byRule: Record<string, number>;
+  bySource: SourceClassifyStats[];
+  skipped: SkippedSecurity[];
   unmappedLabels: string[];
   otherSecurities: Array<{ id: number; market: string; symbol: string }>;
   nameSuggestions: Array<{ id: number; market: string; symbol: string; name: string; hint: string }>;
   sourceErrors: string[];
 }
+
+/** Market → primary stock-list source (failed/missing ⇒ skip that market). */
+export const MARKET_STOCK_SOURCE = {
+  IN: 'nse',
+  CA: 'tmx',
+  US: 'nasdaq',
+} as const satisfies Record<'IN' | 'CA' | 'US', SectorSource>;

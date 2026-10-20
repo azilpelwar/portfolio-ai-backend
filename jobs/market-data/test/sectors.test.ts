@@ -19,6 +19,11 @@ import {
 import { runSectorClassify } from '../src/sectors/sector-classify.js';
 import type { SectorS3 } from '../src/sectors/s3.js';
 import {
+  DOWNLOAD_TIMEOUT_MS,
+  MAX_DOWNLOAD_BYTES,
+  readBodyCapped,
+} from '../src/sectors/http.js';
+import {
   STALE_SNAPSHOT_DAYS,
 } from '../src/sectors/sources.js';
 import {
@@ -325,6 +330,47 @@ function jobPool(): DbPool {
     }) as Queryable['query'],
   });
 }
+
+describe('download limits (mocked HTTP body)', () => {
+  it('exports timeout and size constants', () => {
+    expect(DOWNLOAD_TIMEOUT_MS).toBe(60_000);
+    expect(MAX_DOWNLOAD_BYTES).toBe(50 * 1024 * 1024);
+  });
+
+  it('readBodyCapped rejects when Content-Length exceeds the max', async () => {
+    const response = new Response('x', {
+      headers: { 'content-length': String(MAX_DOWNLOAD_BYTES + 1) },
+    });
+    await expect(readBodyCapped(response, MAX_DOWNLOAD_BYTES)).rejects.toThrow(
+      /Content-Length.*MAX_DOWNLOAD_BYTES/i,
+    );
+  });
+
+  it('readBodyCapped streams and aborts when body exceeds the max', async () => {
+    const chunk = new Uint8Array(1024).fill(1);
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls > 5) {
+          controller.enqueue(chunk);
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    const response = new Response(stream);
+    await expect(readBodyCapped(response, 2048)).rejects.toThrow(/MAX_DOWNLOAD_BYTES/i);
+  });
+
+  it('readBodyCapped accepts a body under the cap', async () => {
+    const response = new Response('hello-world', {
+      headers: { 'content-length': '11' },
+    });
+    const buf = await readBodyCapped(response, 100);
+    expect(buf.toString('utf8')).toBe('hello-world');
+  });
+});
 
 describe('TMX discovery + workbook validation (fixtures only)', () => {
   it('discovery finds the spreadsheet link in the directory HTML fixture', () => {
@@ -671,6 +717,9 @@ describe('classify (mocked S3, no HTTP)', () => {
     expect(report.sourceErrors.some((e) => e.startsWith('nse:'))).toBe(true);
     expect(report.considered).toBe(1);
     expect(updates).toHaveLength(0); // dry-run
+    expect(report.bySource.find((s) => s.source === 'nse')?.status).toBe('failed');
+    expect(report.bySource.find((s) => s.source === 'nasdaq')?.status).toBe('ok');
+    expect(report.bySource.find((s) => s.source === 'nasdaq')?.matched).toBe(1);
     // Unmapped labels from parsed snapshots are listed (not guessed/dropped).
     expect(report.unmappedLabels).toEqual(
       expect.arrayContaining([

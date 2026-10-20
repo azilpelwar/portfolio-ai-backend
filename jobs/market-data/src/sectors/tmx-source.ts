@@ -1,4 +1,19 @@
 /**
+ * Limits for every sector-source HTTP download (NSE / TMX / Nasdaq).
+ * Enforced in `http.ts` with AbortSignal + streamed byte counting (no full
+ * buffer-then-check). Exceeding either fails that source cleanly and keeps
+ * the previous S3 snapshot.
+ *
+ * - 60s: exchange CSVs/xlsx normally finish in a few seconds; long enough for
+ *   slow AWS egress, short enough to fail before the 900s task timeout.
+ * - 50 MiB: live TMX listed-issuers xlsx is ~0.5–1 MiB; Nasdaq screener JSON
+ *   downloads are typically well under 10 MiB. 50 MiB leaves headroom without
+ *   allowing multi-GB DoS into exceljs/csv-parse.
+ */
+export const DOWNLOAD_TIMEOUT_MS = 60_000;
+export const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024;
+
+/**
  * TMX listed-issuer workbook discovery.
  *
  * Equities and ETP rows share one spreadsheet (Sector === "ETP" marks ETPs).
