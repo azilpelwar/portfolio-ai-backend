@@ -1,24 +1,27 @@
 import type { SectorSource } from './types.js';
+import { TMX_SOURCE } from './tmx-source.js';
 
 /**
  * Catalog of sector download URLs.
  * Bucket name comes from SECTOR_SNAPSHOT_BUCKET (created by market-data-jobs.yml).
  *
- * TMX equities / ETP: no stable public machine URL in-repo; marked laptop-fetch
- * until a reachable URL is confirmed (optional env overrides below).
+ * TMX: discover the current xlsx from {@link TMX_SOURCE.directoryPageUrl} via
+ * {@link TMX_SOURCE.linkPattern}. No env-var URL. Manual fallback:
+ * `yarn classify:fetch -- --source tmx --file <path>`.
  */
 export interface SourceDefinition {
   source: SectorSource;
-  /** Primary download URL; null → skip HTTP unless urlEnvVar is set. */
+  /** Primary download URL; null → skip HTTP unless a custom fetch path handles it. */
   url: string | null;
   /** File extension stored under sector-sources/<source>/<YYYY-MM>.<ext> */
   ext: 'csv' | 'json';
   /** How the HTTP body is normalized before S3 write. */
-  format: 'csv' | 'nasdaq_stocks_json' | 'nasdaq_etf_json';
-  /** Documented as laptop-only until AWS reachability is confirmed. */
+  format: 'csv' | 'nasdaq_stocks_json' | 'nasdaq_etf_json' | 'tmx_xlsx';
+  /**
+   * True only after checkpoint 1b proves AWS cannot reach the source but the
+   * laptop can (page 2).
+   */
   laptopFetch: boolean;
-  /** Optional env var that overrides url (names only; values never committed). */
-  urlEnvVar?: string;
 }
 
 const NSE_URL =
@@ -40,17 +43,15 @@ export const SOURCE_DEFINITIONS: readonly SourceDefinition[] = [
     source: 'tmx',
     url: null,
     ext: 'csv',
-    format: 'csv',
-    laptopFetch: true,
-    urlEnvVar: 'SECTOR_SOURCE_TMX_URL',
+    format: 'tmx_xlsx',
+    laptopFetch: false,
   },
   {
     source: 'tmx_etp',
     url: null,
     ext: 'csv',
-    format: 'csv',
-    laptopFetch: true,
-    urlEnvVar: 'SECTOR_SOURCE_TMX_ETP_URL',
+    format: 'tmx_xlsx',
+    laptopFetch: false,
   },
   {
     source: 'nasdaq',
@@ -68,18 +69,7 @@ export const SOURCE_DEFINITIONS: readonly SourceDefinition[] = [
   },
 ];
 
-export function resolveSourceUrl(
-  def: SourceDefinition,
-  env: NodeJS.ProcessEnv = process.env,
-): string | null {
-  if (def.urlEnvVar) {
-    const fromEnv = env[def.urlEnvVar]?.trim();
-    if (fromEnv) {
-      return fromEnv;
-    }
-  }
-  return def.url;
-}
+export { TMX_SOURCE };
 
 export function snapshotKey(source: SectorSource, yyyyMm: string, ext: string): string {
   return `sector-sources/${source}/${yyyyMm}.${ext}`;

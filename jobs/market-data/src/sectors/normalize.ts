@@ -11,6 +11,11 @@ export function normalizeDownload(def: SourceDefinition, body: string): Buffer {
       return Buffer.from(nasdaqStocksJsonToCsv(body), 'utf8');
     case 'nasdaq_etf_json':
       return Buffer.from(nasdaqEtfJsonToCsv(body), 'utf8');
+    case 'tmx_xlsx':
+      throw new SourceLayoutError(
+        def.source,
+        'tmx_xlsx is handled by the TMX discovery path, not normalizeDownload',
+      );
     default: {
       const _exhaustive: never = def.format;
       throw new SourceLayoutError(def.source, `unknown format ${String(_exhaustive)}`);

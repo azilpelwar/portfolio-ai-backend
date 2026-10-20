@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { TmxSnapshotOrigin } from './tmx-source.js';
 
 /** Snapshot / sector_map source ids (stock lists + ETF lists). */
 export const SectorSourceSchema = z.enum([
@@ -69,6 +70,10 @@ export interface SectorClassificationUpdate {
 
 export interface FetchSourcesOptions {
   dryRun: boolean;
+  /** When set with filePath, only that TMX source is written from a local spreadsheet. */
+  source?: Extract<SectorSource, 'tmx' | 'tmx_etp'>;
+  /** Local spreadsheet path for `yarn classify:fetch -- --source tmx --file <path>`. */
+  filePath?: string;
 }
 
 export interface ClassifyOptions {
@@ -87,6 +92,8 @@ export interface SourceFetchResult {
   staleWarning?: boolean;
   error?: string;
   laptopFetch?: boolean;
+  /** How the TMX snapshot was produced (discovered vs manual --file). */
+  tmxOrigin?: TmxSnapshotOrigin;
 }
 
 export interface ClassifyReport {

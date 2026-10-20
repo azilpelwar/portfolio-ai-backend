@@ -50,10 +50,9 @@ export function parseNasdaqSectorCsv(
     if (!symbol) {
       continue;
     }
-    const rawLabel = (record[col('sector')] ?? '').trim() || undefined;
-    if (source === 'nasdaq' && !rawLabel) {
-      continue;
-    }
+    // Empty sector is kept (not dropped): classify logs it as unmapped → Unclassified.
+    const sectorRaw = (record[col('sector')] ?? '').trim();
+    const rawLabel = sectorRaw || undefined;
     const countryRaw = (record[col('country')] ?? '').trim();
     const country =
       countryRaw === 'United States' || countryRaw === 'USA' || countryRaw === 'US'

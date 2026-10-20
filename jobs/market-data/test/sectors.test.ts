@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildSnapshotIndexes,
   decideAssetType,
@@ -18,6 +18,16 @@ import {
 } from '../src/sectors/parsers/index.js';
 import { runSectorClassify } from '../src/sectors/sector-classify.js';
 import type { SectorS3 } from '../src/sectors/s3.js';
+import {
+  STALE_SNAPSHOT_DAYS,
+} from '../src/sectors/sources.js';
+import {
+  STALE_TMX_MANUAL_DAYS,
+  TMX_SOURCE,
+  discoverTmxSpreadsheetUrl,
+  staleThresholdDays,
+} from '../src/sectors/tmx-source.js';
+import { validateTmxWorkbook } from '../src/sectors/tmx-workbook.js';
 import { SourceLayoutError } from '../src/sectors/types.js';
 import type { DbPool, Queryable } from '../src/db.js';
 
@@ -25,6 +35,43 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function fixture(name: string): string {
   return readFileSync(path.join(root, 'test/fixtures/sectors', name), 'utf8');
+}
+
+function fixtureBuf(name: string): Buffer {
+  return readFileSync(path.join(root, 'test/fixtures/sectors', name));
+}
+
+function mockS3(
+  objects: Map<string, { body: Buffer; lastModified: Date; metadata?: Record<string, string> }>,
+): SectorS3 {
+  return {
+    putObject: vi.fn(async ({ key, body, metadata }) => {
+      objects.set(key, {
+        body,
+        lastModified: new Date(),
+        metadata: metadata ?? {},
+      });
+    }),
+    getObject: vi.fn(async ({ key }) => {
+      const hit = objects.get(key);
+      if (!hit) {
+        throw new Error(`missing ${key}`);
+      }
+      return hit.body;
+    }),
+    headObject: vi.fn(async ({ key }) => {
+      const hit = objects.get(key);
+      if (!hit) {
+        throw new Error(`missing ${key}`);
+      }
+      return { lastModified: hit.lastModified, metadata: hit.metadata ?? {} };
+    }),
+    listPrefix: vi.fn(async ({ prefix }) =>
+      [...objects.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, v]) => ({ key, lastModified: v.lastModified })),
+    ),
+  };
 }
 
 function security(partial: Partial<SecurityForClassify> & Pick<SecurityForClassify, 'id' | 'market' | 'symbol'>): SecurityForClassify {
@@ -57,9 +104,13 @@ describe('sector parsers', () => {
     expect(rows.find((r) => r.symbol === 'SHOP')?.rawLabel).toBe('Information Technology');
   });
 
-  it('parses Nasdaq fixture', () => {
+  it('parses Nasdaq fixture including empty sector (not dropped)', () => {
     const rows = parseNasdaqSectorCsv(fixture('nasdaq_sample.csv'));
     expect(rows.find((r) => r.symbol === 'AAPL')?.rawLabel).toBe('Technology');
+    expect(rows.find((r) => r.symbol === 'XYZ')?.rawLabel).toBe('Miscellaneous');
+    const empty = rows.find((r) => r.symbol === 'EMPTYSEC');
+    expect(empty).toBeDefined();
+    expect(empty?.rawLabel).toBeUndefined();
   });
 
   it('throws SourceLayoutError on broken NSE layout', () => {
@@ -134,6 +185,52 @@ describe('asset-type rules 1–6', () => {
     expect(d.sector).toBe('Information Technology');
   });
 
+  it('unmapped NSE/Nasdaq labels stay Unclassified (never guessed)', () => {
+    const nseRows = parseNseSectorCsv(fixture('nse_sample.csv'));
+    const nasdaqRows = parseNasdaqSectorCsv(fixture('nasdaq_sample.csv'));
+    const indexes = buildSnapshotIndexes(
+      [
+        { source: 'nse', rows: nseRows },
+        { source: 'nasdaq', rows: nasdaqRows },
+      ],
+      [],
+    );
+    // Only unambiguous maps — leave Services/Diversified/Miscellaneous/empty unmapped.
+    const mapSector = (source: 'nse' | 'tmx' | 'nasdaq' | 'tmx_etp' | 'nasdaq_etf', raw: string) => {
+      if (source === 'nse' && raw === 'Information Technology') return 'Information Technology';
+      if (source === 'nse' && raw === 'Financial Services') return 'Financials';
+      if (source === 'nse' && raw === 'Oil Gas & Consumable Fuels') return 'Energy';
+      if (source === 'nasdaq' && raw === 'Technology') return 'Information Technology';
+      if (source === 'nasdaq' && raw === 'Finance') return 'Financials';
+      return null;
+    };
+
+    const ports = decideAssetType(
+      security({ id: 20, market: 'IN', symbol: 'ADANIPORTS', isin: 'INE742F01042' }),
+      indexes,
+      mapSector,
+    );
+    // INE → rule 3 EQUITY; sector from NSE label Services is unmapped → Unclassified
+    expect(ports.assetType).toBe('EQUITY');
+    expect(ports.sector).toBe('Unclassified');
+
+    const misc = decideAssetType(
+      security({ id: 21, market: 'US', symbol: 'XYZ' }),
+      indexes,
+      mapSector,
+    );
+    expect(misc.rule).toBe('rule:4:stock_list:nasdaq');
+    expect(misc.sector).toBe('Unclassified');
+
+    const empty = decideAssetType(
+      security({ id: 22, market: 'US', symbol: 'EMPTYSEC' }),
+      indexes,
+      mapSector,
+    );
+    expect(empty.rule).toBe('rule:4:stock_list:nasdaq');
+    expect(empty.sector).toBe('Unclassified');
+  });
+
   it('rule 5: ETF list → ETF (skips when list empty)', () => {
     const indexes = buildSnapshotIndexes([], [
       { source: 'nasdaq_etf', rows: [{ symbol: 'SPY' }] },
@@ -181,6 +278,18 @@ describe('cli parseArgs sector commands', () => {
     });
   });
 
+  it('parses fetch-sources --source tmx --file', () => {
+    expect(parseArgs(['fetch-sources', '--source', 'tmx', '--file', '/tmp/a.xlsx'])).toEqual({
+      ok: true,
+      command: 'fetch-sources',
+      options: { dryRun: false, source: 'tmx', filePath: '/tmp/a.xlsx' },
+    });
+  });
+
+  it('rejects --file without --source', () => {
+    expect(parseArgs(['fetch-sources', '--file', '/tmp/a.xlsx']).ok).toBe(false);
+  });
+
   it('parses classify modes', () => {
     expect(parseArgs(['classify', '--mode', 'unclassified', '--dry-run'])).toEqual({
       ok: true,
@@ -204,52 +313,91 @@ function mockPool(handlers: {
   } as unknown as DbPool;
 }
 
+function jobPool(): DbPool {
+  let jobId = 0;
+  return mockPool({
+    query: vi.fn(async (sql: string) => {
+      if (String(sql).includes('INSERT INTO job_runs')) {
+        jobId += 1;
+        return { rows: [{ id: String(jobId) }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }) as Queryable['query'],
+  });
+}
+
+describe('TMX discovery + workbook validation (fixtures only)', () => {
+  it('discovery finds the spreadsheet link in the directory HTML fixture', () => {
+    const url = discoverTmxSpreadsheetUrl(fixture('tmx_directory.html'), TMX_SOURCE);
+    expect(url).toBe('https://www.tsx.com/en/resource/571');
+  });
+
+  it('discovery fails cleanly when no link matches', () => {
+    expect(() =>
+      discoverTmxSpreadsheetUrl(fixture('tmx_directory_no_link.html'), TMX_SOURCE),
+    ).toThrow(/no spreadsheet link matched/i);
+  });
+
+  it('validation passes on a good sheet (≥1000 rows)', () => {
+    const v = validateTmxWorkbook(fixtureBuf('tmx_good.xlsx'));
+    expect(v.sheet.sheetName).toMatch(/^TSX Issuers /i);
+    expect(v.equitiesRowCount).toBeGreaterThan(0);
+    expect(v.etpRowCount).toBeGreaterThan(0);
+    expect(v.equitiesCsv).toContain('Company Name,Symbol,Exchange,Sector');
+  });
+
+  it('validation fails on the wrong sheet name', () => {
+    expect(() => validateTmxWorkbook(fixtureBuf('tmx_wrong_sheet.xlsx'))).toThrow(
+      /expected sheet matching/i,
+    );
+  });
+
+  it('validation fails on a missing header', () => {
+    expect(() => validateTmxWorkbook(fixtureBuf('tmx_missing_header.xlsx'))).toThrow(
+      /missing required headers/i,
+    );
+  });
+
+  it('validation fails when fewer than 1000 data rows', () => {
+    expect(() => validateTmxWorkbook(fixtureBuf('tmx_few_rows.xlsx'))).toThrow(
+      /need ≥ 1000/i,
+    );
+  });
+
+  it('100-day vs 45-day stale threshold for manual TMX', () => {
+    expect(staleThresholdDays('tmx', 'manual', STALE_SNAPSHOT_DAYS)).toBe(STALE_TMX_MANUAL_DAYS);
+    expect(staleThresholdDays('tmx', 'discovered', STALE_SNAPSHOT_DAYS)).toBe(STALE_SNAPSHOT_DAYS);
+    expect(staleThresholdDays('nse', undefined, STALE_SNAPSHOT_DAYS)).toBe(STALE_SNAPSHOT_DAYS);
+    expect(STALE_TMX_MANUAL_DAYS).toBe(100);
+    expect(STALE_SNAPSHOT_DAYS).toBe(45);
+  });
+});
+
 describe('fetch-sources (mocked S3 + HTTP)', () => {
   it('keeps previous snapshot when fetch fails and warns when stale', async () => {
-    const objects = new Map<string, { body: Buffer; lastModified: Date }>([
+    const objects = new Map([
       [
         'sector-sources/nse/2025-01.csv',
         {
           body: Buffer.from(fixture('nse_sample.csv')),
           lastModified: new Date('2025-01-01T00:00:00Z'),
+          metadata: {},
         },
       ],
     ]);
-    const s3: SectorS3 = {
-      putObject: vi.fn(async () => undefined),
-      getObject: vi.fn(async ({ key }) => {
-        const hit = objects.get(key);
-        if (!hit) {
-          throw new Error(`missing ${key}`);
-        }
-        return hit.body;
-      }),
-      listPrefix: vi.fn(async ({ prefix }) =>
-        [...objects.entries()]
-          .filter(([key]) => key.startsWith(prefix))
-          .map(([key, v]) => ({ key, lastModified: v.lastModified })),
-      ),
-    };
-
-    let jobId = 0;
-    const pool = mockPool({
-      query: vi.fn(async (sql: string) => {
-        if (String(sql).includes('INSERT INTO job_runs')) {
-          jobId += 1;
-          return { rows: [{ id: String(jobId) }], rowCount: 1 };
-        }
-        return { rows: [], rowCount: 0 };
-      }) as Queryable['query'],
-    });
+    const s3 = mockS3(objects);
 
     const { results } = await runFetchSources(
-      pool,
+      jobPool(),
       { dryRun: true },
       {
         s3,
         env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
         now: new Date('2026-10-20T00:00:00Z'),
         fetchText: async () => {
+          throw new Error('network down');
+        },
+        fetchBytes: async () => {
           throw new Error('network down');
         },
       },
@@ -260,6 +408,181 @@ describe('fetch-sources (mocked S3 + HTTP)', () => {
     expect(nse?.previousKey).toBe('sector-sources/nse/2025-01.csv');
     expect(nse?.staleWarning).toBe(true);
     expect(s3.putObject).not.toHaveBeenCalled();
+  });
+
+  it('TMX discovery + validation writes snapshots with discovered origin (no live network)', async () => {
+    const objects = new Map<
+      string,
+      { body: Buffer; lastModified: Date; metadata?: Record<string, string> }
+    >();
+    const s3 = mockS3(objects);
+    const good = fixtureBuf('tmx_good.xlsx');
+
+    const { results } = await runFetchSources(
+      jobPool(),
+      { dryRun: false },
+      {
+        s3,
+        env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
+        now: new Date('2026-10-20T00:00:00Z'),
+        fetchText: async (url) => {
+          if (url === TMX_SOURCE.directoryPageUrl) {
+            return fixture('tmx_directory.html');
+          }
+          // NSE/Nasdaq HTTP — return minimal valid-ish payloads or fail soft
+          if (url.includes('niftyindices')) {
+            return fixture('nse_sample.csv');
+          }
+          if (url.includes('screener/stocks')) {
+            return JSON.stringify({
+              data: {
+                rows: [{ symbol: 'AAPL', name: 'Apple', sector: 'Technology', country: 'United States' }],
+              },
+            });
+          }
+          if (url.includes('screener/etf')) {
+            return JSON.stringify({
+              data: { data: { rows: [{ symbol: 'SPY', companyName: 'SPDR' }] } },
+            });
+          }
+          throw new Error(`unexpected fetchText ${url}`);
+        },
+        fetchBytes: async (url) => {
+          expect(url).toBe('https://www.tsx.com/en/resource/571');
+          return good;
+        },
+      },
+    );
+
+    const tmx = results.find((r) => r.source === 'tmx');
+    const etp = results.find((r) => r.source === 'tmx_etp');
+    expect(tmx?.ok).toBe(true);
+    expect(tmx?.wrote).toBe(true);
+    expect(tmx?.tmxOrigin).toBe('discovered');
+    expect(etp?.ok).toBe(true);
+    expect(objects.get('sector-sources/tmx/2026-10.csv')?.metadata?.['tmx-origin']).toBe(
+      'discovered',
+    );
+  });
+
+  it('--file path runs the same validation and records manual origin', async () => {
+    const objects = new Map<
+      string,
+      { body: Buffer; lastModified: Date; metadata?: Record<string, string> }
+    >();
+    const s3 = mockS3(objects);
+
+    const { results } = await runFetchSources(
+      jobPool(),
+      { dryRun: false, source: 'tmx', filePath: '/virtual/tmx_good.xlsx' },
+      {
+        s3,
+        env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
+        now: new Date('2026-10-20T00:00:00Z'),
+        readFile: (p) => {
+          expect(p).toBe('/virtual/tmx_good.xlsx');
+          return fixtureBuf('tmx_good.xlsx');
+        },
+        fetchText: async () => {
+          throw new Error('CI must not call external URLs');
+        },
+        fetchBytes: async () => {
+          throw new Error('CI must not call external URLs');
+        },
+      },
+    );
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.ok).toBe(true);
+    expect(results[0]?.tmxOrigin).toBe('manual');
+    expect(objects.get('sector-sources/tmx/2026-10.csv')?.metadata?.['tmx-origin']).toBe(
+      'manual',
+    );
+  });
+
+  it('--file with invalid workbook saves nothing and keeps previous', async () => {
+    const objects = new Map([
+      [
+        'sector-sources/tmx/2026-01.csv',
+        {
+          body: Buffer.from(fixture('tmx_sample.csv')),
+          lastModified: new Date('2026-01-01T00:00:00Z'),
+          metadata: { 'tmx-origin': 'discovered' },
+        },
+      ],
+    ]);
+    const s3 = mockS3(objects);
+
+    const { results } = await runFetchSources(
+      jobPool(),
+      { dryRun: false, source: 'tmx', filePath: '/virtual/bad.xlsx' },
+      {
+        s3,
+        env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
+        now: new Date('2026-10-20T00:00:00Z'),
+        readFile: () => fixtureBuf('tmx_few_rows.xlsx'),
+      },
+    );
+
+    expect(results[0]?.ok).toBe(false);
+    expect(results[0]?.wrote).toBe(false);
+    expect(results[0]?.previousKey).toBe('sector-sources/tmx/2026-01.csv');
+    expect(objects.has('sector-sources/tmx/2026-10.csv')).toBe(false);
+  });
+
+  it('manual TMX snapshot warns at 100 days, not 45', async () => {
+    const objects = new Map([
+      [
+        'sector-sources/tmx/2026-01.csv',
+        {
+          body: Buffer.from(fixture('tmx_sample.csv')),
+          lastModified: new Date('2026-06-01T00:00:00Z'), // ~141 days before 2026-10-20? wait June 1 to Oct 20 = ~141 days
+          metadata: { 'tmx-origin': 'manual' },
+        },
+      ],
+    ]);
+    // Use age between 45 and 100: e.g. 70 days before 2026-10-20 → 2026-08-11
+    objects.set('sector-sources/tmx/2026-01.csv', {
+      body: Buffer.from(fixture('tmx_sample.csv')),
+      lastModified: new Date('2026-08-11T00:00:00Z'),
+      metadata: { 'tmx-origin': 'manual' },
+    });
+    const s3 = mockS3(objects);
+
+    const { results } = await runFetchSources(
+      jobPool(),
+      { dryRun: false, source: 'tmx', filePath: '/virtual/bad.xlsx' },
+      {
+        s3,
+        env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
+        now: new Date('2026-10-20T00:00:00Z'),
+        readFile: () => fixtureBuf('tmx_few_rows.xlsx'),
+      },
+    );
+
+    // 70 days old manual → should NOT warn yet (< 100)
+    expect(results[0]?.previousAgeDays).toBe(70);
+    expect(results[0]?.staleWarning).toBeFalsy();
+
+    // Same age with discovered origin would warn at 45 — covered by threshold unit test.
+    // Now age past 100 days:
+    objects.set('sector-sources/tmx/2026-01.csv', {
+      body: Buffer.from(fixture('tmx_sample.csv')),
+      lastModified: new Date('2026-06-01T00:00:00Z'),
+      metadata: { 'tmx-origin': 'manual' },
+    });
+    const { results: results2 } = await runFetchSources(
+      jobPool(),
+      { dryRun: false, source: 'tmx', filePath: '/virtual/bad.xlsx' },
+      {
+        s3,
+        env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' },
+        now: new Date('2026-10-20T00:00:00Z'),
+        readFile: () => fixtureBuf('tmx_few_rows.xlsx'),
+      },
+    );
+    expect(results2[0]?.previousAgeDays).toBeGreaterThanOrEqual(100);
+    expect(results2[0]?.staleWarning).toBe(true);
   });
 });
 
@@ -279,6 +602,11 @@ describe('classify (mocked S3, no HTTP)', () => {
         }
         throw new Error(`unexpected get ${key}`);
       }),
+      headObject: vi.fn(async ({ key }) => ({
+        lastModified: new Date(),
+        metadata: {},
+        key,
+      })),
       listPrefix: vi.fn(async ({ prefix }) => {
         if (prefix.includes('nse')) {
           return [{ key: 'sector-sources/nse/2026-10.csv', lastModified: new Date() }];
@@ -343,12 +671,84 @@ describe('classify (mocked S3, no HTTP)', () => {
     expect(report.sourceErrors.some((e) => e.startsWith('nse:'))).toBe(true);
     expect(report.considered).toBe(1);
     expect(updates).toHaveLength(0); // dry-run
+    // Unmapped labels from parsed snapshots are listed (not guessed/dropped).
+    expect(report.unmappedLabels).toEqual(
+      expect.arrayContaining([
+        'nasdaq:Miscellaneous',
+        'nasdaq:(empty)',
+        'tmx:Financials',
+        'tmx:Materials',
+      ]),
+    );
+  });
+
+  it('logs known unmapped NSE/Nasdaq labels as Unclassified list', async () => {
+    const s3: SectorS3 = {
+      putObject: vi.fn(async () => undefined),
+      getObject: vi.fn(async ({ key }) => {
+        if (key.includes('/nse/')) return Buffer.from(fixture('nse_sample.csv'));
+        if (key.includes('/nasdaq/')) return Buffer.from(fixture('nasdaq_sample.csv'));
+        throw new Error(`unexpected ${key}`);
+      }),
+      headObject: vi.fn(async () => ({ lastModified: new Date(), metadata: {} })),
+      listPrefix: vi.fn(async ({ prefix }) => {
+        if (prefix.includes('nse')) {
+          return [{ key: 'sector-sources/nse/2026-10.csv', lastModified: new Date() }];
+        }
+        if (prefix.includes('nasdaq') && !prefix.includes('etf')) {
+          return [{ key: 'sector-sources/nasdaq/2026-10.csv', lastModified: new Date() }];
+        }
+        return [];
+      }),
+    };
+    const pool = mockPool({
+      query: vi.fn(async (sql: string) => {
+        const text = String(sql);
+        if (text.includes('INSERT INTO job_runs')) {
+          return { rows: [{ id: '1' }], rowCount: 1 };
+        }
+        if (text.includes('FROM sector_map')) {
+          return {
+            rows: [
+              { source: 'nse', raw_label: 'Information Technology', sector: 'Information Technology' },
+              { source: 'nse', raw_label: 'Financial Services', sector: 'Financials' },
+              { source: 'nse', raw_label: 'Oil Gas & Consumable Fuels', sector: 'Energy' },
+              { source: 'nasdaq', raw_label: 'Technology', sector: 'Information Technology' },
+              { source: 'nasdaq', raw_label: 'Finance', sector: 'Financials' },
+            ],
+            rowCount: 5,
+          };
+        }
+        if (text.includes('FROM securities')) {
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      }) as Queryable['query'],
+    });
+
+    const { report } = await runSectorClassify(
+      pool,
+      { dryRun: true, mode: 'all' },
+      { s3, env: { SECTOR_SNAPSHOT_BUCKET: 'test-bucket' } },
+    );
+
+    expect(report.unmappedLabels).toEqual(
+      expect.arrayContaining([
+        'nse:Services',
+        'nse:Diversified',
+        'nasdaq:Miscellaneous',
+        'nasdaq:(empty)',
+      ]),
+    );
+    expect(report.unmappedLabels).not.toContain('nse:Information Technology');
+    expect(report.unmappedLabels).not.toContain('nasdaq:Technology');
   });
 
   it('never overwrites sector_override or asset_type_override columns', async () => {
     const s3: SectorS3 = {
       putObject: vi.fn(async () => undefined),
       getObject: vi.fn(async () => Buffer.from(fixture('nasdaq_sample.csv'))),
+      headObject: vi.fn(async () => ({ lastModified: new Date(), metadata: {} })),
       listPrefix: vi.fn(async ({ prefix }) => {
         if (prefix.includes('nasdaq') && !prefix.includes('etf')) {
           return [{ key: 'sector-sources/nasdaq/2026-10.csv', lastModified: new Date() }];

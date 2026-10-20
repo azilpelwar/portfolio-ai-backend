@@ -132,8 +132,10 @@ export function decideAssetType(
     let country: string | null = security.country;
     if (byIsin === 'EQUITY' && security.isin) {
       const hit = indexes.byIsin.get(security.isin.toUpperCase());
-      if (hit?.row.rawLabel) {
-        sector = mapSector(hit.source, hit.row.rawLabel) ?? 'Unclassified';
+      if (hit) {
+        const label = (hit.row.rawLabel ?? '').trim();
+        // Unmapped / empty → Unclassified (never guess).
+        sector = label ? mapSector(hit.source, label) ?? 'Unclassified' : 'Unclassified';
         industry = hit.row.industry ?? null;
         country = hit.row.country ?? country ?? 'IN';
       }
@@ -169,8 +171,9 @@ export function decideAssetType(
     if (!row) {
       continue;
     }
-    const mapped =
-      row.rawLabel != null ? mapSector(source, row.rawLabel) ?? 'Unclassified' : 'Unclassified';
+    const label = (row.rawLabel ?? '').trim();
+    // Unmapped or empty label → Unclassified (never guess a GICS sector).
+    const mapped = label ? mapSector(source, label) ?? 'Unclassified' : 'Unclassified';
     const rule: AssetTypeRuleSource =
       source === 'nse'
         ? 'rule:4:stock_list:nse'

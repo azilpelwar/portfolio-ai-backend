@@ -12,25 +12,51 @@ Classification (`--classify`) **always** reads the latest snapshot per source; i
 
 ## Sources
 
-| Source id | Kind | URL / notes | Laptop fetch? |
-|-----------|------|-------------|----------------|
-| `nse` | Stock list (NSE Nifty Total Market CSV) | `https://www.niftyindices.com/IndexConstituent/ind_niftytotalmarket_list.csv` | No (try from AWS first; mark laptop if checkpoint 1b fails) |
-| `tmx` | Stock list (TMX listed-company directory) | No stable public machine URL in-repo. Set `SECTOR_SOURCE_TMX_URL` to a CSV export, or upload `sector-sources/tmx/<YYYY-MM>.csv` by hand. Columns: `Company Name,Symbol,Exchange,Sector`. | **Yes** — laptop fetch until a reachable URL is confirmed |
-| `tmx_etp` | ETF list (TMX listed-ETP) | Same as TMX: set `SECTOR_SOURCE_TMX_ETP_URL` or upload manually. Feeds asset-type rule 5. | **Yes** |
-| `nasdaq` | Stock list (Nasdaq stock screener) | `https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true` (JSON normalized to CSV on fetch) | No |
-| `nasdaq_etf` | ETF list (Nasdaq ETF screener) | `https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=25&offset=0&download=true` (JSON normalized to CSV). Feeds asset-type rule 5. | No |
+| Source id | Kind | URL / notes | Status |
+|-----------|------|-------------|--------|
+| `nse` | Stock list (NSE Nifty Total Market CSV) | `https://www.niftyindices.com/IndexConstituent/ind_niftytotalmarket_list.csv` | OK (mark laptop fetch only after checkpoint 1b if AWS fails but laptop works) |
+| `tmx` | Stock list (TMX listed issuers xlsx → CSV) | Discovered from `TMX_SOURCE` (see below). Equities rows (Sector ≠ ETP). | OK — discovery |
+| `tmx_etp` | ETF list (same TMX workbook) | Same discovery; rows with Sector = `ETP`. Feeds asset-type rule 5. No separate ETP spreadsheet on the directory page. | OK — discovery |
+| `nasdaq` | Stock list (Nasdaq stock screener) | `https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true` (JSON normalized to CSV on fetch) | OK |
+| `nasdaq_etf` | ETF list (Nasdaq ETF screener) | `https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=25&offset=0&download=true` (JSON normalized to CSV). Feeds asset-type rule 5. | OK |
 
 If an ETF list (`tmx_etp` / `nasdaq_etf`) is missing, **rule 5 is skipped** for that provider (documented in the classify PR).
 
+Unmapped sector labels (e.g. NSE `Services` / `Diversified` / `Consumer Services` / `Textiles`, Nasdaq `Miscellaneous` / empty) stay **`Unclassified`** and are logged for Ankur to map — they are never guessed.
+
 Alpha Vantage and Yahoo are **not** used for sectors.
+
+## TMX discovery (`TMX_SOURCE`)
+
+Config lives in `src/sectors/tmx-source.ts` as one constant:
+
+```ts
+TMX_SOURCE = {
+  directoryPageUrl: 'https://www.tsx.com/en/listings/current-market-statistics',
+  linkPattern: /href=["']((?:https?:\/\/(?:www\.)?tsx\.com)?\/en\/resource\/571(?:\/[^"'#?\s]*)?)["']/i,
+}
+```
+
+- **Default fetch:** GET the directory page → match `linkPattern` → download the xlsx → validate → write CSV snapshots for `tmx` and `tmx_etp`.
+- **No env-var URL.** `SECTOR_SOURCE_TMX_URL` / `SECTOR_SOURCE_TMX_ETP_URL` are removed.
+- **Validation (before any S3 write):** sheet name matching `/^TSX Issuers /i` must exist; required headers `Exchange`, `Name`, `Root Ticker`, `Sector` must be present; sheet must have ≥ 1,000 data rows. On failure: save nothing, log a clear error, keep the previous snapshot.
+- **Manual fallback:** `yarn classify:fetch -- --source tmx --file <path.xlsx>` (same validation; writes the same S3 key; records origin `manual` in S3 object metadata `tmx-origin`).
+- **Stale warning:** discovered TMX snapshots warn at **45 days**; manual `--file` snapshots warn at **100 days**. Other sources stay at 45 days.
+- **Checkpoint 1b:** Ankur tests discovery from AWS and from his laptop.
+
+Spreadsheet parsing uses the `xlsx` (SheetJS) package already present in `jobs/market-data` — needed to read TMX’s `.xlsx` listed-issuers workbook (headers are not on row 0).
 
 ## Commands
 
-From repo root (laptop fallback uses the local AWS profile):
+From repo root:
 
 ```bash
 yarn classify:fetch -- --dry-run
 yarn classify:fetch
+
+# TMX manual fallback (same validation + S3 path)
+yarn classify:fetch -- --source tmx --file /path/to/listed-issuers.xlsx
+yarn classify:fetch -- --source tmx_etp --file /path/to/listed-issuers.xlsx
 ```
 
 From `jobs/market-data` after `npm run build`:
@@ -38,8 +64,11 @@ From `jobs/market-data` after `npm run build`:
 ```bash
 node dist/index.js fetch-sources --dry-run
 node dist/index.js fetch-sources
+node dist/index.js fetch-sources --source tmx --file ./listed.xlsx
 node dist/index.js classify --dry-run --mode all
 node dist/index.js classify --mode unclassified
 ```
 
 Required env: `SECTOR_SNAPSHOT_BUCKET`, plus the usual `DB_*` vars (see `README.md`).
+
+CI tests use HTML/xlsx fixtures only — they never call TMX or any external URL.

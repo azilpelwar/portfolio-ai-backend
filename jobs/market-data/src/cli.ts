@@ -3,7 +3,7 @@ import type { SnapshotOptions } from './snapshot/run.js';
 import type { Market, RunOptions } from './types.js';
 
 const USAGE =
-  'usage: sync | backfill --days N [--market IN|US|CA] [--symbols A,B] [--fx-only] [--prices-only] [--dry-run] | portfolio-snapshot [--force] [--dry-run] | fetch-sources [--dry-run] | classify [--dry-run] [--mode all|unclassified]';
+  'usage: sync | backfill --days N [--market IN|US|CA] [--symbols A,B] [--fx-only] [--prices-only] [--dry-run] | portfolio-snapshot [--force] [--dry-run] | fetch-sources [--dry-run] [--source tmx|tmx_etp --file <path>] | classify [--dry-run] [--mode all|unclassified]';
 
 export type ParsedArgs =
   | { ok: true; command: 'sync' | 'backfill'; options: RunOptions }
@@ -105,14 +105,39 @@ function parseSnapshot(rest: string[]): ParsedArgs {
 
 function parseFetchSources(rest: string[]): ParsedArgs {
   const options: FetchSourcesOptions = { dryRun: false };
-  for (const flag of rest) {
+  for (let i = 0; i < rest.length; i += 1) {
+    const flag = rest[i];
     switch (flag) {
       case '--dry-run':
         options.dryRun = true;
         break;
+      case '--source': {
+        const raw = rest[i + 1];
+        i += 1;
+        if (raw !== 'tmx' && raw !== 'tmx_etp') {
+          return { ok: false, message: '--source must be tmx or tmx_etp (with --file)' };
+        }
+        options.source = raw;
+        break;
+      }
+      case '--file': {
+        const raw = rest[i + 1];
+        i += 1;
+        if (!raw) {
+          return { ok: false, message: '--file requires a path' };
+        }
+        options.filePath = raw;
+        break;
+      }
       default:
-        return { ok: false, message: `unknown argument ${flag}` };
+        return { ok: false, message: `unknown argument ${flag ?? ''}` };
     }
+  }
+  if (options.filePath && options.source !== 'tmx' && options.source !== 'tmx_etp') {
+    return { ok: false, message: '--file requires --source tmx or --source tmx_etp' };
+  }
+  if (options.source && !options.filePath) {
+    return { ok: false, message: '--source requires --file <path>' };
   }
   return { ok: true, command: 'fetch-sources', options };
 }

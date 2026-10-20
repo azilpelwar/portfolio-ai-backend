@@ -62,6 +62,32 @@ BEGIN
                 OR asset_type_override IN ('EQUITY', 'ETF', 'FUND', 'OTHER')
             );
     END IF;
+
+    -- sector_override: the 11 GICS sectors only (NULL allowed).
+    -- CHECK (not FK): sector_map.sector is not unique (many raw_label → same sector),
+    -- so an FK to sector_map(sector) cannot be added without a separate catalog table.
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'chk_securities_sector_override'
+    ) THEN
+        ALTER TABLE securities
+            ADD CONSTRAINT chk_securities_sector_override
+            CHECK (
+                sector_override IS NULL
+                OR sector_override IN (
+                    'Information Technology',
+                    'Health Care',
+                    'Financials',
+                    'Consumer Discretionary',
+                    'Consumer Staples',
+                    'Industrials',
+                    'Energy',
+                    'Materials',
+                    'Utilities',
+                    'Real Estate',
+                    'Communication Services'
+                )
+            );
+    END IF;
 END $$;
 
 -- -----------------------------------------------------------------------------

@@ -141,16 +141,24 @@ export async function runSectorClassify(
     const sectorMap = await loadSectorMap(client);
     const indexes = buildSnapshotIndexes(loaded.stock, loaded.etf);
 
-    // Collect unmapped labels from stock snapshots
+    // Unmapped labels (incl. empty) → Unclassified + logged; never guessed or dropped.
     const unmapped = new Set<string>();
     for (const { source, rows } of loaded.stock) {
       for (const row of rows) {
-        if (row.rawLabel && mapSector(sectorMap, source, row.rawLabel) == null) {
-          unmapped.add(`${source}:${row.rawLabel}`);
+        const label = (row.rawLabel ?? '').trim();
+        if (!label || mapSector(sectorMap, source, label) == null) {
+          unmapped.add(label ? `${source}:${label}` : `${source}:(empty)`);
         }
       }
     }
     report.unmappedLabels = [...unmapped].sort();
+    if (report.unmappedLabels.length > 0) {
+      log('warn', {
+        event: 'sector_unmapped_labels',
+        labels: report.unmappedLabels,
+        message: 'Unmapped labels stay Unclassified for Ankur to map',
+      });
+    }
 
     const securities = await client.query<SecurityForClassify>(
       options.mode === 'unclassified'
