@@ -268,8 +268,8 @@ describe('expectNoOtherUser markers (unit)', () => {
         `SELECT COUNT(*)::int AS n FROM bank_transactions WHERE user_id = $1`,
         [TOOLS_USER.A],
       );
-      // 55 numbered + inj + d30 + d31 + old
-      expect(tx.rows[0].n).toBe(59);
+      // 55 numbered + inj + d30 + d31 + old + two coffee rows
+      expect(tx.rows[0].n).toBe(61);
 
       // N19: seed "today" row must match Node todayUtc() (UTC), not session CURRENT_DATE.
       const todayRow = await client.query(
@@ -285,8 +285,8 @@ describe('expectNoOtherUser markers (unit)', () => {
             AND transaction_date <= (now() AT TIME ZONE 'UTC')::date`,
         [TOOLS_USER.A],
       );
-      // 55 numbered + inj + boundary-in (−30); old and −31 excluded
-      expect(inWindow.rows[0].n).toBe(57);
+      // 55 numbered + inj + boundary-in (−30) + two coffee rows; old and −31 excluded
+      expect(inWindow.rows[0].n).toBe(59);
 
       const wl = await client.query(
         `SELECT s.symbol, w.note

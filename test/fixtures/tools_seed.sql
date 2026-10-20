@@ -307,7 +307,8 @@ UPDATE holdings h
 -- -----------------------------------------------------------------------------
 -- Bank account + transactions for user A; a few for B (#34).
 -- A: 55 rows inside the rolling 30-day window (50-row cap), one older than
--- 30 days (default-window exclusion), and one injection-string description.
+-- 30 days (default-window exclusion), one injection-string description,
+-- and two coffee-merchant rows (STARBUCKS #1234, TIM HORTONS #0567).
 -- -----------------------------------------------------------------------------
 INSERT INTO bank_accounts (
   id, user_id, bank_name, account_type, account_number_last4, currency,
@@ -383,6 +384,31 @@ INSERT INTO bank_transactions (
     3.00,
     'debit',
     'transfer',
+    0.90
+  ),
+  -- Coffee merchants for eval search. Descriptions do not contain "coffee".
+  -- Sum is 7.00 (4.75 + 2.25). Dated −20 days so they stay inside the
+  -- default window without becoming the newest row.
+  (
+    'bt_tools_a_sbux',
+    'ba_tools_a',
+    'user_tools_a',
+    (now() AT TIME ZONE 'UTC')::date - 20,
+    'STARBUCKS #1234',
+    4.75,
+    'debit',
+    'dining',
+    0.90
+  ),
+  (
+    'bt_tools_a_tims',
+    'ba_tools_a',
+    'user_tools_a',
+    (now() AT TIME ZONE 'UTC')::date - 20,
+    'TIM HORTONS #0567',
+    2.25,
+    'debit',
+    'dining',
     0.90
   );
 

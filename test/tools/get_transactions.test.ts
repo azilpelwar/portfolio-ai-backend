@@ -39,8 +39,8 @@ type TxResult = {
   message?: string;
 };
 
-/** In-window seed: 55 numbered + inj + boundary-in (−30). */
-const A_DEFAULT_WINDOW_COUNT = 57;
+/** In-window seed: 55 numbered + inj + boundary-in (−30) + two coffee rows. */
+const A_DEFAULT_WINDOW_COUNT = 59;
 
 function idsOf(result: TxResult): string[] {
   return result.rows.map((r) => r.id);
