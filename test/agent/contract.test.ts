@@ -1,5 +1,6 @@
 import {
   ActionTypeSchema,
+  ApiErrorSchema,
   ChatRequestSchema,
   DoneEventSchema,
   StopReasonSchema,
@@ -44,6 +45,58 @@ describe('contract (page 3)', () => {
           stopReason: 'tool_use',
         }).success,
       ).toBe(false);
+    });
+  });
+
+  describe('ACTION_ALREADY_DECIDED 409 shape (#26)', () => {
+    it('parses with result null (original was cancelled)', () => {
+      expect(
+        ApiErrorSchema.parse({
+          error: {
+            code: 'ACTION_ALREADY_DECIDED',
+            message: 'This action was already cancelled.',
+            decision: 'cancelled',
+            result: null,
+          },
+          requestId: 'req-1',
+        }),
+      ).toEqual({
+        error: {
+          code: 'ACTION_ALREADY_DECIDED',
+          message: 'This action was already cancelled.',
+          decision: 'cancelled',
+          result: null,
+        },
+        requestId: 'req-1',
+      });
+    });
+
+    it('parses with result object (original was confirmed)', () => {
+      expect(
+        ApiErrorSchema.parse({
+          error: {
+            code: 'ACTION_ALREADY_DECIDED',
+            message: 'This action was already confirmed.',
+            decision: 'confirmed',
+            result: {
+              outcome: 'added',
+              summary: 'AAPL added to your watchlist.',
+            },
+          },
+          requestId: 'req-2',
+        }),
+      ).toEqual({
+        error: {
+          code: 'ACTION_ALREADY_DECIDED',
+          message: 'This action was already confirmed.',
+          decision: 'confirmed',
+          result: {
+            outcome: 'added',
+            summary: 'AAPL added to your watchlist.',
+          },
+        },
+        requestId: 'req-2',
+      });
     });
   });
 

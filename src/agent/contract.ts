@@ -82,12 +82,52 @@ export const ChatRequestSchema = z.object({
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
-/** Non-stream error envelope (page 3). */
+/**
+ * Non-stream API error codes (page 3).
+ * Stream event codes (`TURN_TIMEOUT`, `MODEL_ERROR`, …) are separate.
+ */
+export const ApiErrorCodeSchema = z.enum([
+  'INVALID_INPUT',
+  'UNAUTHORIZED',
+  'CONVERSATION_NOT_FOUND',
+  'USAGE_LIMIT',
+  'CHAT_DISABLED',
+  'ACTION_NOT_FOUND',
+  'ACTION_EXPIRED',
+  'ACTION_ALREADY_DECIDED',
+  'UNKNOWN_SYMBOL',
+]);
+export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
+
+/** Confirm/cancel outcome payload on POST /chat/confirm (page 3). */
+export const ConfirmResultSchema = z.object({
+  outcome: z.string(),
+  summary: z.string(),
+});
+export type ConfirmResult = z.infer<typeof ConfirmResultSchema>;
+
+/**
+ * Non-stream error envelope (page 3).
+ *
+ * Optional fields (same pattern as `resetAt` for `USAGE_LIMIT`):
+ * - `resetAt` — only for `USAGE_LIMIT`
+ * - `decision` / `result` — only for `ACTION_ALREADY_DECIDED` (backend #26)
+ *
+ * Repeat decisions on POST /chat/confirm (page 3, decided 2026-10-19):
+ * - Same decision again → **200** with the stored `{ status, result }` body
+ *   (idempotent; no side effect runs twice).
+ * - Opposite decision → **409** `ACTION_ALREADY_DECIDED` with `decision` and
+ *   `result` (`result` is `null` when the original decision was `cancelled`).
+ *
+ * Handler implementation is M3; this file only publishes the types.
+ */
 export const ApiErrorSchema = z.object({
   error: z.object({
-    code: z.string(),
+    code: ApiErrorCodeSchema,
     message: z.string(),
     resetAt: z.string().optional(),
+    decision: z.enum(['confirmed', 'cancelled']).optional(),
+    result: ConfirmResultSchema.nullable().optional(),
   }),
   requestId: z.string(),
 });
