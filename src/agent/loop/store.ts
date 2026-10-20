@@ -114,6 +114,7 @@ export async function loadHistory(
        FROM messages
       WHERE conversation_id = $1::uuid
         AND user_id = $2
+        AND NOT (role = 'system' AND content ? 'summaryCost')
       ORDER BY id DESC
       LIMIT $3`,
     [conversationId, userId, limit],

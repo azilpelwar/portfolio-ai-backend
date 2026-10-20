@@ -45,6 +45,16 @@ export interface BedrockClient {
     input: ConverseInput,
     signal: AbortSignal,
   ): AsyncIterable<ModelEvent>;
+  /** One-shot text completion (Haiku summarization). No tools. */
+  complete(
+    input: {
+      modelId: string;
+      system: string;
+      userText: string;
+      maxTokens: number;
+      signal: AbortSignal;
+    },
+  ): Promise<{ text: string; inputTokens: number; outputTokens: number }>;
 }
 
 export type MetricName =

@@ -25,6 +25,7 @@ import {
 import { isThrottleError } from './bedrock.js';
 import { checkUsageCaps } from './caps.js';
 import { isToolError, splitChartForModel } from './chartStrip.js';
+import { maybeSummarize } from './summary.js';
 import {
   chatModelId,
   costUsd,
@@ -254,13 +255,26 @@ export async function runChatTurn(args: {
 
     try {
       try {
+      const summarized = await maybeSummarize(
+        deps.db,
+        deps.bedrock,
+        args.userId,
+        conversationId,
+        abort.signal,
+      );
+      inputTokens += summarized.inputTokens;
+      outputTokens += summarized.outputTokens;
+      totalCost += summarized.costUsd;
       const historyRows = await loadHistory(
         deps.db,
         args.userId,
         conversationId,
         HISTORY_LIMIT,
       );
-      const messages = rowsToMessages(historyRows);
+      const messages = prependSummary(
+        rowsToMessages(historyRows),
+        summarized.summary,
+      );
       const userContent: ChatContentBlock[] = [{ text: args.message }];
       const userMessageId = await insertMessage(deps.db, {
         conversationId,
@@ -513,7 +527,7 @@ export async function runChatTurn(args: {
                 toolResult: {
                   toolUseId: outcome.toolUseId,
                   status: outcome.status,
-                  content: [{ json: outcome.forModel }],
+                  content: [{ json: outcome.stored ?? outcome.forModel }],
                 },
               },
             ],
@@ -648,13 +662,41 @@ function mapStop(
   }
 }
 
+function prependSummary(messages: ChatMessage[], summary: string | null): ChatMessage[] {
+  if (!summary) return messages;
+  const block: ChatContentBlock = { text: `Summary of earlier messages:\n${summary}` };
+  const first = messages[0];
+  if (first?.role === 'user') {
+    return [
+      { role: 'user', content: [block, ...first.content] },
+      ...messages.slice(1),
+    ];
+  }
+  return [{ role: 'user', content: [block] }, ...messages];
+}
+
+function stripForModel(blocks: ChatContentBlock[]): ChatContentBlock[] {
+  return blocks.map((block) => {
+    if (!('toolResult' in block)) return block;
+    return {
+      toolResult: {
+        ...block.toolResult,
+        content: block.toolResult.content.map((item) => ({
+          json: splitChartForModel(item.json).forModel,
+        })),
+      },
+    };
+  });
+}
+
 function rowsToMessages(rows: StoredRow[]): ChatMessage[] {
   const messages: ChatMessage[] = [];
   for (const row of rows) {
     const blocks = blocksFromContent(row.content);
     if (!blocks) continue;
+    const visible = stripForModel(blocks);
     if (row.role === 'assistant') {
-      messages.push({ role: 'assistant', content: blocks });
+      messages.push({ role: 'assistant', content: visible });
       continue;
     }
     if (row.role === 'tool') {
@@ -664,13 +706,13 @@ function rowsToMessages(rows: StoredRow[]): ChatMessage[] {
         last.content.length > 0 &&
         last.content.every((block) => 'toolResult' in block);
       if (last && lastIsToolResult) {
-        last.content.push(...blocks);
+        last.content.push(...visible);
       } else {
-        messages.push({ role: 'user', content: blocks });
+        messages.push({ role: 'user', content: visible });
       }
       continue;
     }
-    messages.push({ role: 'user', content: blocks });
+    messages.push({ role: 'user', content: visible });
   }
   return messages;
 }
@@ -833,6 +875,8 @@ type ToolOutcome = {
   toolUseId: string;
   status: 'success' | 'error';
   forModel: unknown;
+  /** Persisted form. Charts stay here and are stripped again on history load. */
+  stored?: unknown;
   ms: number;
 };
 
@@ -911,6 +955,7 @@ async function runTools(args: {
           toolUseId: slot.req.toolUseId,
           status: status === 'error' ? 'error' : 'success',
           forModel: split.forModel,
+          stored: raw,
           ms,
         };
         args.emitEnd(slot.req, status, ms);

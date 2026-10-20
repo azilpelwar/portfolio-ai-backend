@@ -4,6 +4,7 @@
  */
 import {
   BedrockRuntimeClient,
+  ConverseCommand,
   ConverseStreamCommand,
   type ConverseStreamOutput,
   type Message,
@@ -125,6 +126,27 @@ function createRealClient(): BedrockClient {
         const mapped = mapStreamEvent(event);
         if (mapped) yield mapped;
       }
+    },
+    async complete(input) {
+      const response = await sdkClient().send(
+        new ConverseCommand({
+          modelId: input.modelId,
+          system: [{ text: input.system }],
+          messages: [
+            { role: 'user', content: [{ text: input.userText }] },
+          ],
+          inferenceConfig: { maxTokens: input.maxTokens, temperature: 0.2 },
+        }),
+        { abortSignal: input.signal },
+      );
+      const text = (response.output?.message?.content ?? [])
+        .map((block) => ('text' in block ? block.text ?? '' : ''))
+        .join('');
+      return {
+        text,
+        inputTokens: response.usage?.inputTokens ?? 0,
+        outputTokens: response.usage?.outputTokens ?? 0,
+      };
     },
   };
 }
