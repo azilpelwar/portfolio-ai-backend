@@ -6,6 +6,7 @@ import { applySectorClassification } from '../securities.js';
 import {
   buildSnapshotIndexes,
   decideAssetType,
+  isInStockSnapshot,
   nameTypeSuggestion,
   type SecurityForClassify,
 } from './asset-type.js';
@@ -142,6 +143,10 @@ function emptySourceStats(
  * UPDATE (sector / classification_source / classified_at unchanged). Never
  * falls those rows to OTHER. Other sources still run.
  *
+ * Valid snapshot (status ok) but security absent from it: if already classified
+ * (`classified_at` NOT NULL), keep the row byte-identical and report skipped with
+ * reason "not in snapshot". Never-classified rows still fall to OTHER (rule 6).
+ *
  * Dry-run: report to stdout/logs only — no securities writes and no job_runs row.
  */
 export async function runSectorClassify(
@@ -277,6 +282,31 @@ export async function runSectorClassify(
           reason,
         });
         // Leave the row byte-identical (including classified_at NULL for never-classified).
+        continue;
+      }
+
+      // Valid snapshot but security missing from it: keep already-classified rows.
+      if (
+        !isInStockSnapshot(security, indexes, stockSource) &&
+        security.classified_at != null
+      ) {
+        const reason = 'not in snapshot';
+        report.skipped.push({
+          id: security.id,
+          market: security.market,
+          symbol: security.symbol,
+          source: stockSource,
+          reason,
+        });
+        sourceStats.skipped += 1;
+        log('info', {
+          event: 'sector_classify_security_skipped',
+          securityId: security.id,
+          market: security.market,
+          symbol: security.symbol,
+          source: stockSource,
+          reason,
+        });
         continue;
       }
 
