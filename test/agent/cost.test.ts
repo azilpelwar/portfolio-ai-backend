@@ -55,4 +55,48 @@ describe('splitChartForModel', () => {
     });
     expect(JSON.stringify(split.forModel)).not.toContain('series');
   });
+
+  it('keeps benchmark index names on the model-facing result [B1c]', () => {
+    const chart = ChartPayloadSchema.parse({
+      chartId: 'c2',
+      kind: 'net_worth_vs_benchmark',
+      type: 'line',
+      title: 'Net worth vs benchmark',
+      range: '1Y',
+      rangeOptions: ['1W', '1M', '3M', '6M', '1Y'],
+      params: {},
+      defaultCurrency: 'CAD',
+      series: {
+        USD: [{ x: '2026-10-01', y: 0, b: 0 }],
+        CAD: [{ x: '2026-10-01', y: 0, b: 0 }],
+        INR: [{ x: '2026-10-01', y: 0, b: 0 }],
+      },
+      valueFormat: 'percent',
+      asOf: '2026-10-15',
+      footnotes: ['note'],
+    });
+    const benchmark = {
+      USD: { symbol: 'SPY', name: 'S&P 500' },
+      CAD: { symbol: 'XIU', name: 'S&P/TSX 60' },
+      INR: { symbol: 'NIFTYBEES', name: 'Nifty 50' },
+    };
+    const split = splitChartForModel({
+      chartId: chart.chartId,
+      kind: chart.kind,
+      title: chart.title,
+      asOf: chart.asOf,
+      pointCount: 1,
+      benchmark,
+      chart,
+    });
+    expect(split.forModel).toEqual({
+      chartId: 'c2',
+      kind: 'net_worth_vs_benchmark',
+      title: 'Net worth vs benchmark',
+      asOf: '2026-10-15',
+      pointCount: 1,
+      benchmark,
+    });
+    expect(JSON.stringify(split.forModel)).not.toContain('"series"');
+  });
 });

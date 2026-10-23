@@ -50,7 +50,7 @@ DELETE FROM users
 -- Harness securities only (T*-prefixed / BONLY). Never delete real tickers.
 -- Also drop any tools_seed-sourced prices (covers orphaned rows from older seeds).
 DELETE FROM security_prices
- WHERE source = 'tools_seed'
+ WHERE source IN ('tools_seed', 'tools_bench')
     OR security_id IN (
    SELECT id FROM securities
     WHERE symbol IN (
