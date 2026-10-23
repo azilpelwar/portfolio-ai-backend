@@ -10,6 +10,7 @@ import {
   ChartRangeSchema,
 } from '../contract.js';
 import {
+  BENCHMARK_INDEX_BY_CURRENCY,
   buildChart,
   chartPointCount,
 } from '../charts/buildChart.js';
@@ -48,6 +49,9 @@ async function handleRenderChart(
     title: chart.title,
     asOf: chart.asOf,
     pointCount: chartPointCount(chart),
+    ...(chart.kind === 'net_worth_vs_benchmark'
+      ? { benchmark: BENCHMARK_INDEX_BY_CURRENCY }
+      : {}),
     /** Full payload for the M3 stream `chart` event — omit series when feeding the model. */
     chart,
   };

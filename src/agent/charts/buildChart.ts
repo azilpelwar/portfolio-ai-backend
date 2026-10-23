@@ -17,8 +17,11 @@ import {
 import type { ToolDb } from '../tools/registry.js';
 import { resolveDisplayCurrency } from '../tools/shared/currency.js';
 import {
+  BENCHMARK_INDEX_BY_CURRENCY,
+  FOOTNOTE_BENCHMARK_INDEX,
   FOOTNOTE_FX_UNAVAILABLE,
   FOOTNOTE_NET_WORTH_SHARE_COUNTS,
+  footnoteBenchmarkHistoryStarts,
   NET_WORTH_SHARE_COUNT_CUTOFF,
   roundDisplay,
   toIsoDate,
@@ -248,6 +251,8 @@ const BENCHMARK_BY_CURRENCY = {
   INR: { market: 'IN', symbol: 'NIFTYBEES' },
 } as const;
 
+export { BENCHMARK_INDEX_BY_CURRENCY };
+
 function barLabelFor(
   row: {
     symbol: string;
@@ -420,8 +425,10 @@ async function buildNetWorthVsBenchmarkChart(
 ): Promise<ChartBuildResult> {
   const asOf = await latestAsOf(db);
   const startDate = startDateForRange(range as HistoryRange, asOf);
-  const footnotes = [FOOTNOTE_BENCHMARK_DEPOSITS];
+  const footnotes = [FOOTNOTE_BENCHMARK_DEPOSITS, FOOTNOTE_BENCHMARK_INDEX];
   const series = emptySeries(DISPLAY_CURRENCIES);
+  const fxDropped: string[] = [];
+  const startMismatchNotes = new Set<string>();
   let missingBenchmark = false;
 
   for (const currency of DISPLAY_CURRENCIES) {
@@ -437,24 +444,100 @@ async function buildNetWorthVsBenchmarkChart(
       missing_fx: string | number;
     }>) {
       const date = toIsoDate(row.date);
-      if (!date || Number(row.missing_fx) > 0 || row.value == null) continue;
+      if (!date) continue;
+      if (Number(row.missing_fx) > 0 || row.value == null) {
+        fxDropped.push(date);
+        continue;
+      }
       points.push({ x: date, value: Number(row.value) });
     }
-    const first = points[0]?.value;
-    if (first == null) continue;
+    if (points.length === 0) continue;
+
+    const portfolioStart = points[0]!.x;
     const benchmark = BENCHMARK_BY_CURRENCY[currency];
-    const closes = await benchmarkCloses(db, benchmark.market, benchmark.symbol, points[0]!.x);
-    const startClose = closes[0]?.close;
-    if (startClose == null) missingBenchmark = true;
-    for (const point of points) {
-      const y = percentFromStart(point.value, first);
+    const closes = await benchmarkCloses(
+      db,
+      benchmark.market,
+      benchmark.symbol,
+      startDate,
+    );
+    if (closes.length === 0) {
+      missingBenchmark = true;
+      const first = points[0]!.value;
+      for (const point of points) {
+        const y = percentFromStart(point.value, first);
+        if (y == null) continue;
+        series[currency]!.push({ x: point.x, y });
+      }
+      continue;
+    }
+
+    const benchmarkStart = closes[0]!.date;
+    const commonStartPoint = points.find((point) =>
+      closes.some((bar) => bar.date <= point.x),
+    );
+    if (!commonStartPoint) {
+      missingBenchmark = true;
+      const first = points[0]!.value;
+      for (const point of points) {
+        const y = percentFromStart(point.value, first);
+        if (y == null) continue;
+        series[currency]!.push({ x: point.x, y });
+      }
+      continue;
+    }
+
+    const commonStart = commonStartPoint.x;
+    const aligned = points.filter((point) => point.x >= commonStart);
+    const startValue = aligned[0]!.value;
+    const startClose = [...closes].reverse().find((bar) => bar.date <= commonStart)
+      ?.close;
+    if (startClose == null) {
+      missingBenchmark = true;
+      continue;
+    }
+
+    if (portfolioStart !== benchmarkStart) {
+      startMismatchNotes.add(
+        footnoteBenchmarkHistoryStarts(
+          benchmarkStart > portfolioStart ? benchmarkStart : commonStart,
+        ),
+      );
+    }
+
+    for (const point of aligned) {
+      const y = percentFromStart(point.value, startValue);
       if (y == null) continue;
       const close = [...closes].reverse().find((bar) => bar.date <= point.x)?.close;
-      const b = startClose != null && close != null ? percentFromStart(close, startClose) : null;
-      series[currency]!.push(b == null ? { x: point.x, y } : { x: point.x, y, b });
+      const b =
+        close != null ? percentFromStart(close, startClose) : null;
+      series[currency]!.push(
+        b == null ? { x: point.x, y } : { x: point.x, y, b },
+      );
     }
   }
 
+  // Page 5 / #40 B10: never drop FX-missing dates silently.
+  if (fxDropped.length > 0 && !footnotes.includes(FOOTNOTE_FX_UNAVAILABLE)) {
+    footnotes.push(FOOTNOTE_FX_UNAVAILABLE);
+  }
+  const collapsedFx = collapseFxDropFootnotes([...new Set(fxDropped)].sort());
+  if (collapsedFx && !footnotes.includes(collapsedFx)) {
+    footnotes.push(collapsedFx);
+  }
+
+  if (
+    startDate < NET_WORTH_SHARE_COUNT_CUTOFF ||
+    DISPLAY_CURRENCIES.some((currency) =>
+      series[currency]!.some((point) => point.x < NET_WORTH_SHARE_COUNT_CUTOFF),
+    )
+  ) {
+    footnotes.push(FOOTNOTE_NET_WORTH_SHARE_COUNTS);
+  }
+
+  for (const note of startMismatchNotes) {
+    footnotes.push(note);
+  }
   if (missingBenchmark) footnotes.push(FOOTNOTE_BENCHMARK_MISSING);
   if (DISPLAY_CURRENCIES.every((currency) => series[currency]!.length === 0)) {
     footnotes.push('No net worth history found for this account.');

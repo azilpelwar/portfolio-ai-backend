@@ -8,7 +8,22 @@ export const FOOTNOTE_NET_WORTH_SHARE_COUNTS =
 export const FOOTNOTE_FX_UNAVAILABLE =
   'Some holdings omitted converted value: FX rate unavailable.' as const;
 
+/** Per-currency index names for `net_worth_vs_benchmark` (M10 / page 5). */
+export const FOOTNOTE_BENCHMARK_INDEX =
+  'Benchmark: SPY (S&P 500) for USD, XIU (S&P/TSX 60) for CAD, NIFTYBEES (Nifty 50) for INR.' as const;
+
+export const BENCHMARK_INDEX_BY_CURRENCY = {
+  USD: { symbol: 'SPY', name: 'S&P 500' },
+  CAD: { symbol: 'XIU', name: 'S&P/TSX 60' },
+  INR: { symbol: 'NIFTYBEES', name: 'Nifty 50' },
+} as const;
+
 export const NET_WORTH_SHARE_COUNT_CUTOFF = '2026-10-17' as const;
+
+/** Footnote when portfolio and benchmark series do not share the same first date. */
+export function footnoteBenchmarkHistoryStarts(date: string): string {
+  return `Benchmark history starts ${date}.`;
+}
 
 /** Round a numeric SQL/pg value for display (2 decimal places). */
 export function roundDisplay(value: unknown): number {

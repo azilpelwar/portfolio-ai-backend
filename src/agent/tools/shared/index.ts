@@ -32,9 +32,12 @@ export {
   type HistoryRange,
 } from './range.js';
 export {
+  BENCHMARK_INDEX_BY_CURRENCY,
+  FOOTNOTE_BENCHMARK_INDEX,
   FOOTNOTE_COST_BASIS_UNAVAILABLE,
   FOOTNOTE_FX_UNAVAILABLE,
   FOOTNOTE_NET_WORTH_SHARE_COUNTS,
+  footnoteBenchmarkHistoryStarts,
   NET_WORTH_SHARE_COUNT_CUTOFF,
   roundDisplay,
   roundDisplayOrNull,

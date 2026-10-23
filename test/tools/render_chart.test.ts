@@ -8,7 +8,13 @@ import { registerReadTools } from '../../src/agent/tools/registerReadTools';
 import { renderChartTool } from '../../src/agent/tools/render_chart';
 import { buildChart } from '../../src/agent/charts/buildChart';
 import { collapsePieSlices } from '../../src/agent/charts/pie';
-import { FOOTNOTE_FX_UNAVAILABLE } from '../../src/agent/tools/shared/footnotes';
+import {
+  FOOTNOTE_BENCHMARK_INDEX,
+  FOOTNOTE_FX_UNAVAILABLE,
+  FOOTNOTE_NET_WORTH_SHARE_COUNTS,
+  footnoteBenchmarkHistoryStarts,
+  NET_WORTH_SHARE_COUNT_CUTOFF,
+} from '../../src/agent/tools/shared/footnotes';
 import {
   closeToolsDb,
   ctxFor,
@@ -33,6 +39,11 @@ type RenderResult = {
   title: string;
   asOf: string;
   pointCount: number;
+  benchmark?: {
+    USD: { symbol: string; name: string };
+    CAD: { symbol: string; name: string };
+    INR: { symbol: string; name: string };
+  };
   chart: unknown;
   error?: { code: string; message?: string; options?: unknown[] };
 };
@@ -571,22 +582,76 @@ const ALLOCATION_SECTOR_EXPECTED = {
     }
   });
 
-  it('net_worth_vs_benchmark is percent change with the deposits footnote [test]', async () => {
+  async function seedBenchmarkPrices(opts?: {
+    spyFrom?: string;
+    includeCadInr?: boolean;
+  }): Promise<void> {
     const client = getToolsClient();
-    const security = await client.query(
+    const spyFrom = opts?.spyFrom ?? '2026-09-15';
+    const includeCadInr = opts?.includeCadInr ?? true;
+
+    const spy = await client.query(
       `INSERT INTO securities (market, symbol, exchange, currency, name)
        VALUES ('US', 'SPY', 'NYSE', 'USD', 'SPDR S&P 500 ETF')
        ON CONFLICT (market, symbol) DO UPDATE SET name = EXCLUDED.name
        RETURNING id`,
     );
-    const securityId = Number((security.rows[0] as { id: number }).id);
+    const spyId = Number((spy.rows[0] as { id: number }).id);
+    // Drop prior harness SPY rows so a late spyFrom is not masked by earlier tests.
+    await client.query(
+      `DELETE FROM security_prices WHERE security_id = $1 AND source = 'tools_bench'`,
+      [spyId],
+    );
     await client.query(
       `INSERT INTO security_prices (security_id, price_date, close, source)
-       VALUES ($1, '2026-10-01', 100, 'yahoo'),
-              ($1, '2026-10-15', 110, 'yahoo')
+       SELECT $1, d::date,
+              (100 + (d::date - $2::date) * 0.5)::numeric,
+              'tools_bench'
+       FROM generate_series($2::date, $3::date, INTERVAL '1 day') AS d
+       WHERE EXTRACT(ISODOW FROM d) < 6
        ON CONFLICT (security_id, price_date) DO UPDATE SET close = EXCLUDED.close`,
-      [securityId],
+      [spyId, spyFrom, TOOLS_AS_OF],
     );
+
+    if (!includeCadInr) return;
+
+    const xiu = await client.query(
+      `INSERT INTO securities (market, symbol, exchange, currency, name)
+       VALUES ('CA', 'XIU', 'TSX', 'CAD', 'iShares Core S&P/TSX 60')
+       ON CONFLICT (market, symbol) DO UPDATE SET name = EXCLUDED.name
+       RETURNING id`,
+    );
+    const xiuId = Number((xiu.rows[0] as { id: number }).id);
+    const nifty = await client.query(
+      `INSERT INTO securities (market, symbol, exchange, currency, name)
+       VALUES ('IN', 'NIFTYBEES', 'NSE', 'INR', 'Nippon India ETF Nifty BeES')
+       ON CONFLICT (market, symbol) DO UPDATE SET name = EXCLUDED.name
+       RETURNING id`,
+    );
+    const niftyId = Number((nifty.rows[0] as { id: number }).id);
+    for (const [id, base] of [
+      [xiuId, 30],
+      [niftyId, 250],
+    ] as const) {
+      await client.query(
+        `DELETE FROM security_prices WHERE security_id = $1 AND source = 'tools_bench'`,
+        [id],
+      );
+      await client.query(
+        `INSERT INTO security_prices (security_id, price_date, close, source)
+         SELECT $1, d::date,
+                ($4::numeric + (d::date - $2::date) * 0.1)::numeric,
+                'tools_bench'
+         FROM generate_series($2::date, $3::date, INTERVAL '1 day') AS d
+         WHERE EXTRACT(ISODOW FROM d) < 6
+         ON CONFLICT (security_id, price_date) DO UPDATE SET close = EXCLUDED.close`,
+        [id, '2026-09-15', TOOLS_AS_OF, base],
+      );
+    }
+  }
+
+  it('net_worth_vs_benchmark is percent change with the deposits footnote [test]', async () => {
+    await seedBenchmarkPrices();
     const result = await render({ kind: 'net_worth_vs_benchmark', range: '1M' });
     const chart = ChartPayloadSchema.parse(result.chart);
     expect(chart.kind).toBe('net_worth_vs_benchmark');
@@ -595,10 +660,62 @@ const ALLOCATION_SECTOR_EXPECTED = {
       'Net worth change includes deposits and withdrawals; not a like-for-like return.',
     );
     const usd = chart.series.USD ?? [];
-    if (usd.length > 0) {
-      expect(usd[0]?.y).toBe(0);
-      expect(usd.some((point) => typeof point.b === 'number')).toBe(true);
+    expect(usd.length).toBeGreaterThan(0);
+    expect(usd[0]?.y).toBe(0);
+    expect(typeof usd[0]?.b).toBe('number');
+    expect(usd[0]?.b).toBe(0);
+    expect(usd.some((point) => typeof point.b === 'number')).toBe(true);
+  });
+
+  it('net_worth_vs_benchmark footnotes FX-missing dates with FOOTNOTE_FX_UNAVAILABLE [B1a]', async () => {
+    await seedBenchmarkPrices();
+    const result = await render({ kind: 'net_worth_vs_benchmark', range: '3M' });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    expect(chart.footnotes).toContain(FOOTNOTE_FX_UNAVAILABLE);
+    // Seed FX gap drops 2026-09-28 from the net-worth series.
+    for (const currency of ['USD', 'CAD', 'INR'] as const) {
+      const xs = (chart.series[currency] ?? []).map((p) => p.x);
+      expect(xs).not.toContain('2026-09-28');
     }
+  });
+
+  it('net_worth_vs_benchmark adds pre-cutoff share-count footnote [B1b]', async () => {
+    await seedBenchmarkPrices();
+    const result = await render({ kind: 'net_worth_vs_benchmark', range: '1Y' });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    expect(chart.footnotes).toContain(FOOTNOTE_NET_WORTH_SHARE_COUNTS);
+    const usd = chart.series.USD ?? [];
+    expect(usd.length).toBeGreaterThan(0);
+    expect(usd.some((p) => p.x < NET_WORTH_SHARE_COUNT_CUTOFF)).toBe(true);
+  });
+
+  it('net_worth_vs_benchmark names the index in footnotes and model result [B1c]', async () => {
+    await seedBenchmarkPrices();
+    const result = await render({ kind: 'net_worth_vs_benchmark', range: '1M' });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    expect(chart.footnotes).toContain(FOOTNOTE_BENCHMARK_INDEX);
+    expect(result.benchmark).toEqual({
+      USD: { symbol: 'SPY', name: 'S&P 500' },
+      CAD: { symbol: 'XIU', name: 'S&P/TSX 60' },
+      INR: { symbol: 'NIFTYBEES', name: 'Nifty 50' },
+    });
+    expect(result.kind).toBe('net_worth_vs_benchmark');
+  });
+
+  it('net_worth_vs_benchmark rebases both lines from the first common date [B1d]', async () => {
+    // SPY history starts after portfolio 1M start → common start is SPY's first close.
+    await seedBenchmarkPrices({ spyFrom: '2026-10-01', includeCadInr: true });
+    const result = await render({ kind: 'net_worth_vs_benchmark', range: '1M' });
+    const chart = ChartPayloadSchema.parse(result.chart);
+    expect(chart.footnotes).toContain(
+      footnoteBenchmarkHistoryStarts('2026-10-01'),
+    );
+    const usd = chart.series.USD ?? [];
+    expect(usd.length).toBeGreaterThan(0);
+    expect(usd[0]!.x).toBe('2026-10-01');
+    expect(usd[0]!.y).toBe(0);
+    expect(usd[0]!.b).toBe(0);
+    expect(usd.every((p) => p.x >= '2026-10-01')).toBe(true);
   });
 
   it('AMBIGUOUS_SYMBOL on dual-listed ticker [test]', async () => {
