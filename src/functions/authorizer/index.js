@@ -142,6 +142,12 @@ exports.handler = async (event) => {
  * @returns {Object} IAM policy document
  */
 function generatePolicy(principalId, effect, resource, context = {}) {
+    // arn:aws:execute-api:{region}:{account}:{apiId}/{stage}/{method}/{path...}
+    // The authorizer result is cached per token, so the policy must cover every
+    // method and path in this API stage. Replacing only the last segment leaves
+    // later routes denied for the cache TTL.
+    const [apiArn, stage] = resource.split('/');
+    const scopedResource = `${apiArn}/${stage}/*`;
     const policy = {
         principalId,
         policyDocument: {
@@ -150,7 +156,7 @@ function generatePolicy(principalId, effect, resource, context = {}) {
                 {
                     Action: 'execute-api:Invoke',
                     Effect: effect,
-                    Resource: resource.replace(/\/[^/]+$/, '/*') // Allow all methods in the same API
+                    Resource: scopedResource
                 }
             ]
         }
