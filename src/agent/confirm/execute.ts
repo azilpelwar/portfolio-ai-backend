@@ -4,7 +4,12 @@
  * Another user's id is 404. Expired pending rows are 409.
  */
 import { z } from 'zod';
-import type { ConfirmResponse, ConfirmResult } from '../contract.js';
+import {
+  ConfirmResultSchema,
+  type ConfirmOutcome,
+  type ConfirmResponse,
+  type ConfirmResult,
+} from '../contract.js';
 import type { AgentPool } from '../db.js';
 import { MEMORY_MAX_PER_USER, memoryRefusal } from '../memory/policy.js';
 
@@ -60,12 +65,12 @@ function cancelledBody(): ConfirmResponse {
 }
 
 function asResult(value: unknown): ConfirmResult | null {
-  if (!value || typeof value !== 'object') return null;
-  const rec = value as Record<string, unknown>;
-  if (typeof rec.outcome !== 'string' || typeof rec.summary !== 'string') {
-    return null;
-  }
-  return { outcome: rec.outcome, summary: rec.summary };
+  const parsed = ConfirmResultSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+function confirmResult(outcome: ConfirmOutcome, summary: string): ConfirmResult {
+  return { outcome, summary };
 }
 
 export async function executeConfirm(
@@ -110,10 +115,7 @@ export async function executeConfirm(
           body:
             original === 'confirmed'
               ? confirmedBody(
-                  asResult(row.result) ?? {
-                    outcome: 'added',
-                    summary: 'Confirmed',
-                  },
+                  asResult(row.result) ?? confirmResult('added', 'Confirmed'),
                 )
               : cancelledBody(),
         };
@@ -249,18 +251,15 @@ async function addToWatchlist(
   if (inserted.rows.length === 0) {
     return {
       ok: true,
-      result: {
-        outcome: 'already_exists',
-        summary: `${payload.data.symbol} is already on your watchlist`,
-      },
+      result: confirmResult(
+        'already_exists',
+        `${payload.data.symbol} is already on your watchlist`,
+      ),
     };
   }
   return {
     ok: true,
-    result: {
-      outcome: 'added',
-      summary: `Added ${payload.data.symbol} to your watchlist`,
-    },
+      result: confirmResult('added', `Added ${payload.data.symbol} to your watchlist`),
   };
 }
 
@@ -288,18 +287,18 @@ async function removeFromWatchlist(
   if (deleted.rows.length === 0) {
     return {
       ok: true,
-      result: {
-        outcome: 'not_found',
-        summary: `${payload.data.symbol} was not on your watchlist`,
-      },
+      result: confirmResult(
+        'not_found',
+        `${payload.data.symbol} was not on your watchlist`,
+      ),
     };
   }
   return {
     ok: true,
-    result: {
-      outcome: 'removed',
-      summary: `Removed ${payload.data.symbol} from your watchlist`,
-    },
+      result: confirmResult(
+        'removed',
+        `Removed ${payload.data.symbol} from your watchlist`,
+      ),
   };
 }
 
@@ -320,10 +319,7 @@ async function saveMemory(
   if (memoryRefusal(payload.data.text)) {
     return {
       ok: true,
-      result: {
-        outcome: 'refused',
-        summary: 'That memory was not saved.',
-      },
+      result: confirmResult('refused', 'That memory was not saved.'),
     };
   }
   await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [userId]);
@@ -335,10 +331,7 @@ async function saveMemory(
   if (n >= MEMORY_MAX_PER_USER) {
     return {
       ok: true,
-      result: {
-        outcome: 'limit_reached',
-        summary: 'You already have 30 saved memories.',
-      },
+      result: confirmResult('limit_reached', 'You already have 30 saved memories.'),
     };
   }
   await client.query(
@@ -347,10 +340,7 @@ async function saveMemory(
   );
   return {
     ok: true,
-    result: {
-      outcome: 'saved',
-      summary: `Saved: ${payload.data.text}`,
-    },
+      result: confirmResult('saved', `Saved: ${payload.data.text}`),
   };
 }
 
@@ -378,18 +368,12 @@ async function forgetMemory(
   if (deleted.rows.length === 0) {
     return {
       ok: true,
-      result: {
-        outcome: 'not_found',
-        summary: 'That memory was already gone.',
-      },
+      result: confirmResult('not_found', 'That memory was already gone.'),
     };
   }
   return {
     ok: true,
-    result: {
-      outcome: 'forgotten',
-      summary: `Forgot: ${payload.data.text}`,
-    },
+      result: confirmResult('forgotten', `Forgot: ${payload.data.text}`),
   };
 }
 

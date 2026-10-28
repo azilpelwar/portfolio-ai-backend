@@ -42,18 +42,21 @@ import { hashUserId } from './hash.js';
 import { buildSystemPrompt, TOOL_DESCRIPTIONS } from './prompt.js';
 import { isHaikuModel, routerEnabled, selectChatModel, sonnetModelId } from './router.js';
 import {
-  blocksFromContent,
+  appendUserMessage,
+  normalizeForConverse,
+  prependSummary,
+  rowsToMessages,
+} from './converse.js';
+import {
   createConversation,
   findOwnedConversation,
   insertMessage,
   lastAssistantModelId,
   loadHistory,
-  type StoredRow,
 } from './store.js';
 import type {
   BedrockClient,
   ChatContentBlock,
-  ChatMessage,
   ConverseInput,
   MetricsClient,
   ModelCallTrace,
@@ -275,7 +278,7 @@ export async function runChatTurn(args: {
         HISTORY_LIMIT,
       );
       const messages = prependSummary(
-        rowsToMessages(historyRows),
+        normalizeForConverse(rowsToMessages(historyRows)),
         summarized.summary,
       );
       const userContent: ChatContentBlock[] = [{ text: args.message }];
@@ -285,7 +288,7 @@ export async function runChatTurn(args: {
         role: 'user',
         content: userContent,
       });
-      messages.push({ role: 'user', content: userContent });
+      appendUserMessage(messages, userContent);
 
       if (routerEnabled()) {
         const previous = await lastAssistantModelId(
@@ -697,61 +700,6 @@ function mapStop(
     default:
       return reason == null ? 'end_turn' : 'error';
   }
-}
-
-function prependSummary(messages: ChatMessage[], summary: string | null): ChatMessage[] {
-  if (!summary) return messages;
-  const block: ChatContentBlock = { text: `Summary of earlier messages:\n${summary}` };
-  const first = messages[0];
-  if (first?.role === 'user') {
-    return [
-      { role: 'user', content: [block, ...first.content] },
-      ...messages.slice(1),
-    ];
-  }
-  return [{ role: 'user', content: [block] }, ...messages];
-}
-
-function stripForModel(blocks: ChatContentBlock[]): ChatContentBlock[] {
-  return blocks.map((block) => {
-    if (!('toolResult' in block)) return block;
-    return {
-      toolResult: {
-        ...block.toolResult,
-        content: block.toolResult.content.map((item) => ({
-          json: splitChartForModel(item.json).forModel,
-        })),
-      },
-    };
-  });
-}
-
-function rowsToMessages(rows: StoredRow[]): ChatMessage[] {
-  const messages: ChatMessage[] = [];
-  for (const row of rows) {
-    const blocks = blocksFromContent(row.content);
-    if (!blocks) continue;
-    const visible = stripForModel(blocks);
-    if (row.role === 'assistant') {
-      messages.push({ role: 'assistant', content: visible });
-      continue;
-    }
-    if (row.role === 'tool') {
-      const last = messages[messages.length - 1];
-      const lastIsToolResult =
-        last?.role === 'user' &&
-        last.content.length > 0 &&
-        last.content.every((block) => 'toolResult' in block);
-      if (last && lastIsToolResult) {
-        last.content.push(...visible);
-      } else {
-        messages.push({ role: 'user', content: visible });
-      }
-      continue;
-    }
-    messages.push({ role: 'user', content: visible });
-  }
-  return messages;
 }
 
 function toolRequests(live: LiveResponse): ToolRequest[] {

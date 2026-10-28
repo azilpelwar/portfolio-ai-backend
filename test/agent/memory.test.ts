@@ -6,7 +6,9 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { handleConfirm } from '../../src/agent/handlers/confirm';
 import { handleMemories } from '../../src/agent/handlers/memories';
 import { closeAgentPool } from '../../src/agent/db';
+import { ConfirmResponseSchema } from '../../src/agent/contract';
 import { buildSystemPrompt } from '../../src/agent/loop/prompt';
+import { MEMORY_MAX_PER_USER } from '../../src/agent/memory/policy';
 import { runTool } from '../../src/agent/tools/registry';
 import { registerMemoryTools } from '../../src/agent/tools/registerMemoryTools';
 import {
@@ -233,5 +235,79 @@ function memoryEvent(args: {
       memoryEvent({ method: 'DELETE', userId: TOOLS_USER.B, id }),
     );
     expect(removed.statusCode).toBe(204);
+  });
+
+  it('confirm of a refused memory returns refused and stores nothing [test]', async () => {
+    const client = getToolsClient();
+    const inserted = await client.query(
+      `INSERT INTO pending_actions (
+         user_id, conversation_id, action_type, payload, status, expires_at
+       ) VALUES (
+         $1, $2::uuid, 'save_memory', $3::jsonb, 'pending', now() + interval '10 minutes'
+       )
+       RETURNING id::text AS id`,
+      [
+        TOOLS_USER.A,
+        ctxFor('A').conversationId,
+        JSON.stringify({ text: 'I have diabetes' }),
+      ],
+    );
+    const pendingActionId = (inserted.rows[0] as { id: string }).id;
+    const confirmed: APIGatewayProxyResult = await handleConfirm(
+      confirmEvent(TOOLS_USER.A, { pendingActionId, decision: 'confirm' }),
+    );
+    expect(confirmed.statusCode).toBe(200);
+    expect(ConfirmResponseSchema.parse(JSON.parse(confirmed.body))).toEqual({
+      status: 'confirmed',
+      result: { outcome: 'refused', summary: 'That memory was not saved.' },
+    });
+    const stored = await client.query(
+      `SELECT count(*)::int AS n FROM user_memories WHERE user_id = $1`,
+      [TOOLS_USER.A],
+    );
+    expect(stored.rows[0]?.n).toBe(0);
+  });
+
+  it('confirm at the memory cap returns limit_reached and stores nothing [test]', async () => {
+    const client = getToolsClient();
+    for (let i = 0; i < MEMORY_MAX_PER_USER; i += 1) {
+      await client.query(
+        `INSERT INTO user_memories (user_id, text) VALUES ($1, $2)`,
+        [TOOLS_USER.A, `preference ${i}`],
+      );
+    }
+    const inserted = await client.query(
+      `INSERT INTO pending_actions (
+         user_id, conversation_id, action_type, payload, status, expires_at
+       ) VALUES (
+         $1, $2::uuid, 'save_memory', $3::jsonb, 'pending', now() + interval '10 minutes'
+       )
+       RETURNING id::text AS id`,
+      [
+        TOOLS_USER.A,
+        ctxFor('A').conversationId,
+        JSON.stringify({ text: 'one more preference' }),
+      ],
+    );
+    const pendingActionId = (inserted.rows[0] as { id: string }).id;
+    const confirmed: APIGatewayProxyResult = await handleConfirm(
+      confirmEvent(TOOLS_USER.A, { pendingActionId, decision: 'confirm' }),
+    );
+    expect(confirmed.statusCode).toBe(200);
+    expect(ConfirmResponseSchema.parse(JSON.parse(confirmed.body))).toEqual({
+      status: 'confirmed',
+      result: {
+        outcome: 'limit_reached',
+        summary: 'You already have 30 saved memories.',
+      },
+    });
+    const stored = await client.query(
+      `SELECT text FROM user_memories WHERE user_id = $1 ORDER BY text`,
+      [TOOLS_USER.A],
+    );
+    expect(stored.rows).toHaveLength(MEMORY_MAX_PER_USER);
+    expect(stored.rows.map((row) => (row as { text: string }).text)).not.toContain(
+      'one more preference',
+    );
   });
 });

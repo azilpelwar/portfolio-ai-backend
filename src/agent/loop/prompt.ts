@@ -55,7 +55,7 @@ export const TOOL_DESCRIPTIONS: Record<string, string> = {
   render_chart:
     'Ask the server to build a chart. kind is net_worth, holding_price, holding_value, allocation, holdings_bar, fx_rate, or net_worth_vs_benchmark. You never supply numbers. Optional range, symbol, groupBy.',
   search_transactions:
-    'Hybrid search of bank transactions by meaning and keywords. Optional from and to.',
+    'Hybrid search of bank transactions by meaning and keywords. Returns at most 20 rows, each with its account currency, plus totalsByCurrency over every match and totalInDisplayCurrency when every match has an FX rate. Use those totals. Never add or convert amounts yourself. Optional from and to.',
   search_knowledge:
     'Search the help library for definitions and how CapitalPulse computes figures.',
   propose_save_memory:
