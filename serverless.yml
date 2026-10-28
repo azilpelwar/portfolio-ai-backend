@@ -744,10 +744,10 @@ resources:
         Threshold: 200
         ComparisonOperator: GreaterThanThreshold
         TreatMissingData: notBreaching
-        ThresholdMetricId: invocations
         Metrics:
           - Id: invocations
-            Expression: SUM(SEARCH('{AWS/Bedrock,ModelId} MetricName="Invocations"', 'Sum', 3600))
+            Expression: 'SELECT SUM(Invocations) FROM SCHEMA("AWS/Bedrock", ModelId)'
+            Period: 3600
             ReturnData: true
         AlarmActions:
           - Ref: ChatAlertsTopic
