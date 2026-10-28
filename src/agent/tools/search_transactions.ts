@@ -76,7 +76,7 @@ export const searchTransactionsTool: ToolDefinition<typeof searchTransactionsInp
     const converted = convertAmountSql(
       'bt.amount',
       'ba.currency',
-      '$7',
+      '$7::text',
       'bt.transaction_date',
     );
     return withReadOnlyTx(ctx.db, async (db) => {
