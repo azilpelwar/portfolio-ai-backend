@@ -60,7 +60,7 @@ None. M3 uses tables from `002_chat_agent.sql`.
 - `chat` Lambda `timeout: 120`. `ApiGatewayMethodChatPost` integration `TimeoutInMillis: 120000` (still `ResponseTransferMode: STREAM`).
 - New function `chatConfirm` → `POST /chat/confirm`, same Clerk authorizer, timeout 30s.
 - IAM added on the shared provider role: `cloudwatch:PutMetricData` (condition `cloudwatch:namespace` = `CapitalPulse/Chat`), `ssm:GetParameter(s)` / `GetParametersByPath` on `parameter/capitalpulse/dev/*`. Bedrock `InvokeModel` and `InvokeModelWithResponseStream` were already on the role.
-- SNS topic `capitalpulse-chat-alerts-<stage>` emails `ankur.zilpelwar@gmail.com`. Alarms: `ChatCostUSD` sum > $2 / 1h, `UsageLimitHits` sum > 10 / 1h, Bedrock `Invocations` sum > 200 / 1h via a `SEARCH` expression (the metric is published per `ModelId`).
+- SNS topic `capitalpulse-chat-alerts-<stage>` emails `ankur.zilpelwar@gmail.com`. Alarms: `ChatCostUSD` sum > $2 / 1h, `UsageLimitHits` sum > 10 / 1h, Bedrock `Invocations` sum > 200 / 1h via a Metrics Insights `SELECT SUM(Invocations) FROM SCHEMA("AWS/Bedrock", ModelId)` (the metric is published per `ModelId`; a `SEARCH()` expression is rejected by CloudWatch for this alarm).
 - Queries appended in `scripts/cloudwatch-insights-queries.md` (existing Lambda queries kept).
 
 ### Flagged for Ankur

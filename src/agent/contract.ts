@@ -108,9 +108,25 @@ export const ApiErrorCodeSchema = z.enum([
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
 
+/**
+ * Confirm outcome on POST /chat/confirm (page 3).
+ * `refused` and `limit_reached` added 2026-10-28 (contract change approved by Ankur).
+ */
+export const ConfirmOutcomeSchema = z.enum([
+  'added',
+  'removed',
+  'already_exists',
+  'not_found',
+  'saved',
+  'forgotten',
+  'refused',
+  'limit_reached',
+]);
+export type ConfirmOutcome = z.infer<typeof ConfirmOutcomeSchema>;
+
 /** Confirm/cancel outcome payload on POST /chat/confirm (page 3). */
 export const ConfirmResultSchema = z.object({
-  outcome: z.string(),
+  outcome: ConfirmOutcomeSchema,
   summary: z.string(),
 });
 export type ConfirmResult = z.infer<typeof ConfirmResultSchema>;

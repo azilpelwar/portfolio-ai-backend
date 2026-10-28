@@ -21,12 +21,14 @@ Postgres container only — never against a real database).
 | # | File | Counts as | Date applied to dev |
 |---|------|-----------|---------------------|
 | 1 | `market_data_migration.sql` | 001 | |
-| 2 | `002_chat_agent.sql` | 002 | |
-| 3 | `003_sector_classification.sql` | 003 | |
-| 4 | `004_sector_override_check.sql` | 004 | |
-| 5 | `005_pgvector_search.sql` | 005 | |
-| 6 | `006_user_memories.sql` | 006 | |
+| 2 | `002_chat_agent.sql` | 002 | 2026-10-28 |
+| 3 | `003_sector_classification.sql` | 003 | 2026-10-28 |
+| 4 | `004_sector_override_check.sql` | 004 | 2026-10-28 |
+| 5 | `005_pgvector_search.sql` | 005 | 2026-10-28 |
+| 6 | `006_user_memories.sql` | 006 | 2026-10-28 |
 <!-- migration-apply-order:end -->
+
+pgvector 0.8.0 installed on the dev Postgres (PG 15, EC2) on 2026-10-28; created by the `postgres` superuser, so migration 005's `CREATE EXTENSION IF NOT EXISTS vector` is a no-op for `portfolio_user`.
 
 ## How CI applies
 

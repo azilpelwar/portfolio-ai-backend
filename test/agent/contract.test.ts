@@ -5,6 +5,8 @@ import {
   ChartKindSchema,
   ChartPayloadSchema,
   ChatRequestSchema,
+  ConfirmOutcomeSchema,
+  ConfirmResultSchema,
   DoneEventSchema,
   StopReasonSchema,
 } from '../../src/agent/contract';
@@ -137,6 +139,41 @@ describe('contract (page 3)', () => {
           }).success,
         ).toBe(false);
       }
+    });
+
+    it('rejects an unknown confirm outcome', () => {
+      expect(ConfirmOutcomeSchema.options).toEqual([
+        'added',
+        'removed',
+        'already_exists',
+        'not_found',
+        'saved',
+        'forgotten',
+        'refused',
+        'limit_reached',
+      ]);
+      for (const outcome of ['refused', 'limit_reached'] as const) {
+        expect(
+          ConfirmResultSchema.parse({ outcome, summary: 'stored nothing' }).outcome,
+        ).toBe(outcome);
+      }
+      expect(
+        ConfirmResultSchema.safeParse({
+          outcome: 'nope',
+          summary: 'not a listed outcome',
+        }).success,
+      ).toBe(false);
+      expect(
+        ApiErrorSchema.safeParse({
+          error: {
+            code: 'ACTION_ALREADY_DECIDED',
+            message: 'This action was already confirmed.',
+            decision: 'confirmed',
+            result: { outcome: 'nope', summary: 'not a listed outcome' },
+          },
+          requestId: 'req-unknown-outcome',
+        }).success,
+      ).toBe(false);
     });
   });
 
