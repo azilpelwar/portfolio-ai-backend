@@ -158,7 +158,6 @@ fields @timestamp, @logStream, level, @message
 ## Function Names Reference
 
 - `clerkAuthorizer` - JWT authentication
-- `portfolioAnalyzer` - AI portfolio analysis
 - `dataFetcher` - Stock data fetching
 - `currencyConverter` - Currency conversion
 - `portfolioApi` - Portfolio CRUD operations
