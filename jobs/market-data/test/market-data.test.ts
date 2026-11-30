@@ -8,7 +8,7 @@ import { finishStatus } from '../src/run.js';
 import { indiaWindow, runPrices } from '../src/price-run.js';
 import { fetchYahoo, resetYahooRateLimit } from '../src/providers/yahoo.js';
 import { refreshCoverage } from '../src/prices.js';
-import { syncSecurities } from '../src/securities.js';
+import { BENCHMARKS, syncSecurities } from '../src/securities.js';
 import { emptyStats } from '../src/stats.js';
 import type { DbPool } from '../src/db.js';
 import type { PricedSecurity } from '../src/types.js';
@@ -508,6 +508,8 @@ describe('unsupported instruments', () => {
     const deactivated = sqls.filter((sql) => sql.includes("last_price_error = 'unsupported instrument'"));
     expect(deactivated).toHaveLength(2);
     expect(deactivated.every((sql) => sql.includes('is_active = false'))).toBe(true);
+    const inserts = sqls.filter((sql) => sql.includes('INSERT INTO securities'));
+    expect(inserts.length).toBeGreaterThanOrEqual(BENCHMARKS.length);
   });
 });
 

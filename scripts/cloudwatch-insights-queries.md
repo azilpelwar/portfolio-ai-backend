@@ -165,4 +165,58 @@ fields @timestamp, @logStream, level, @message
 - `auth` - User authentication
 - `brokerIntegration` - Broker integrations (Kite, etc.)
 - `userSync` - Clerk webhook sync
+- `chat` - Streaming chat agent
+- `chatConfirm` - Confirm or cancel a pending action
+
+---
+
+## Chat turn logs (M3)
+
+Log group: `/aws/lambda/portfolio-ai-backend-<stage>-chat`.
+
+Each turn is one JSON line. `userIdHash` is the sha256 of the authorizer user id. The raw user id is not logged. Custom metrics use namespace `CapitalPulse/Chat`.
+
+### Cost by hour
+
+```
+fields @timestamp, costUsd, modelId, stopReason, errorCode
+| filter ispresent(costUsd)
+| stats sum(costUsd) as usd, count(*) as turns by bin(1h)
+```
+
+### Turns with a tool error
+
+```
+fields @timestamp, conversationId, tools, errorCode, stopReason
+| filter tools.0.status = "error" or errorCode = "TOOL_LIMIT"
+| sort @timestamp desc
+| limit 50
+```
+
+### Usage-limit and kill-switch rejections
+
+```
+fields @timestamp, errorCode, userIdHash, costUsd
+| filter errorCode = "USAGE_LIMIT" or errorCode = "CHAT_DISABLED"
+| stats count(*) as hits by errorCode, bin(1h)
+```
+
+### Slow turns
+
+```
+fields @timestamp, latencyMs, modelId, inputTokens, outputTokens, costUsd, stopReason
+| filter latencyMs > 30000
+| sort latencyMs desc
+| limit 20
+```
+
+### Model errors and timeouts
+
+```
+fields @timestamp, errorCode, stopReason, latencyMs, conversationId
+| filter errorCode = "MODEL_ERROR" or errorCode = "TURN_TIMEOUT" or errorCode = "INTERNAL"
+| sort @timestamp desc
+| limit 50
+```
+
 

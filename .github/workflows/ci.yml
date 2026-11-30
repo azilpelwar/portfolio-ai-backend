@@ -11,7 +11,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -58,3 +58,40 @@ jobs:
 
       - name: Test
         run: yarn test
+
+      - name: Eval against the mock (no Bedrock)
+        run: yarn eval
+
+      - name: Package and reject undeployable CloudWatch alarms
+        env:
+          # Placeholders so `package` can resolve ${env:...}. No AWS calls.
+          EC2_HOST: localhost
+          DB_PORT: '5432'
+          DB_NAME: portfolio_ai
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          DB_SSL: 'false'
+          DB_POOL_MAX: '5'
+          DB_POOL_MIN: '1'
+          DB_IDLE_TIMEOUT: '10000'
+          DB_CONNECTION_TIMEOUT: '10000'
+          GMAIL_CLIENT_ID: ci-placeholder
+          GMAIL_CLIENT_SECRET: ci-placeholder
+          GMAIL_REDIRECT_URI: http://localhost/oauth
+          CLERK_JWT_PUBLIC_KEY: ci-placeholder
+          CLERK_FRONTEND_API: ci-placeholder
+          PLAID_CLIENT_ID: ci-placeholder
+          PLAID_SECRET: ci-placeholder
+          PLAID_ENV: sandbox
+          PLAID_REDIRECT_URI: http://localhost/plaid
+          SLS_TELEMETRY_DISABLED: '1'
+        run: |
+          npx serverless package --stage dev
+          node scripts/check-cloudwatch-alarms.js
+
+      - name: Market-data job install + typecheck + test (CI Postgres)
+        working-directory: jobs/market-data
+        run: |
+          npm ci
+          npm run typecheck
+          npm test

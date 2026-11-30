@@ -54,6 +54,20 @@ provider:
             - logs:CreateLogStream
             - logs:PutLogEvents
           Resource: '*'
+        - Effect: Allow
+          Action:
+            - cloudwatch:PutMetricData
+          Resource: '*'
+          Condition:
+            StringEquals:
+              cloudwatch:namespace: CapitalPulse/Chat
+        - Effect: Allow
+          Action:
+            - ssm:GetParameter
+            - ssm:GetParameters
+            - ssm:GetParametersByPath
+          Resource:
+            - arn:aws:ssm:${self:provider.region}:*:parameter/capitalpulse/dev/*
 
 functions:
   # Clerk JWT Authorizer
@@ -62,26 +76,6 @@ functions:
     environment:
       CLERK_JWT_PUBLIC_KEY: ${env:CLERK_JWT_PUBLIC_KEY}
       CLERK_FRONTEND_API: ${env:CLERK_FRONTEND_API}
-
-  portfolioAnalyzer:
-    handler: src/functions/portfolio-analyzer/index.handler
-    events:
-      - http:
-          path: /analyze
-          method: post
-          authorizer:
-            name: clerkAuthorizer
-            type: token
-            identitySource: method.request.header.Authorization
-            resultTtlInSeconds: 300
-          cors:
-            origin: '*'
-            headers:
-              - Content-Type
-              - Authorization
-            allowCredentials: false
-    environment:
-      FUNCTION_NAME: portfolio-analyzer
 
   dataFetcher:
     handler: src/functions/data-fetcher/index.handler
@@ -430,10 +424,10 @@ functions:
       GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
       FRONTEND_URL: ${env:FRONTEND_URL, 'http://localhost:3000'}
 
-  # M0 hello-world streaming chat (TypeScript → dist/)
+  # Streaming chat agent (TypeScript → dist/). 120s so a 90s turn can finish.
   chat:
     handler: dist/handlers/chat.handler
-    timeout: 30
+    timeout: 120
     events:
       - http:
           path: /chat
@@ -451,6 +445,159 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: chat
+      CHAT_MODEL_ID: ${env:CHAT_MODEL_ID, 'us.anthropic.claude-sonnet-4-6'}
+      ROUTER_ENABLED: ${env:ROUTER_ENABLED, 'false'}
+
+  # Confirm or cancel a pending watchlist change. No model call.
+  chatConfirm:
+    handler: dist/handlers/confirm.handler
+    timeout: 30
+    events:
+      - http:
+          path: /chat/confirm
+          method: post
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: chat-confirm
+
+  conversations:
+    handler: dist/handlers/conversations.handler
+    timeout: 30
+    events:
+      - http:
+          path: /conversations
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /conversations/{id}
+          method: patch
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /conversations/{id}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /conversations/{id}/messages
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: conversations
+
+  memories:
+    handler: dist/handlers/memories.handler
+    timeout: 30
+    events:
+      - http:
+          path: /memories
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /memories/{id}
+          method: delete
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: memories
+
+  # M2 chart builder (TypeScript → dist/) — same SQL as render_chart; no Bedrock
+  chart:
+    handler: dist/handlers/chart.handler
+    timeout: 30
+    events:
+      - http:
+          path: /chart
+          method: get
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+      - http:
+          path: /chart
+          method: options
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
+            allowCredentials: false
+    environment:
+      FUNCTION_NAME: chart
 
   # Email Transaction Parser for Bank Transactions
   emailTransactionParser:
@@ -527,6 +674,7 @@ resources:
           IntegrationHttpMethod: POST
           Type: AWS_PROXY
           ResponseTransferMode: STREAM
+          TimeoutInMillis: 120000
           Uri:
             Fn::Join:
               - ''
@@ -549,6 +697,80 @@ resources:
         ResponseParameters:
           gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
           gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    # 401/403 from the authorizer do not use DEFAULT_4XX. Without these,
+    # the browser reports a CORS failure instead of the auth response.
+    GatewayResponseUnauthorized:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        ResponseType: UNAUTHORIZED
+        RestApiId:
+          Ref: ApiGatewayRestApi
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    GatewayResponseAccessDenied:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        ResponseType: ACCESS_DENIED
+        RestApiId:
+          Ref: ApiGatewayRestApi
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    ChatAlertsTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: capitalpulse-chat-alerts-${self:provider.stage}
+        Subscription:
+          - Protocol: email
+            Endpoint: ankur.zilpelwar@gmail.com
+    ChatCostUsdAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: capitalpulse-chat-cost-usd-${self:provider.stage}
+        AlarmDescription: ChatCostUSD sum greater than $2 in one hour
+        Namespace: CapitalPulse/Chat
+        MetricName: ChatCostUSD
+        Statistic: Sum
+        Period: 3600
+        EvaluationPeriods: 1
+        Threshold: 2
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: ChatAlertsTopic
+    ChatUsageLimitHitsAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: capitalpulse-chat-usage-limit-hits-${self:provider.stage}
+        AlarmDescription: UsageLimitHits greater than 10 in one hour
+        Namespace: CapitalPulse/Chat
+        MetricName: UsageLimitHits
+        Statistic: Sum
+        Period: 3600
+        EvaluationPeriods: 1
+        Threshold: 10
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: ChatAlertsTopic
+    ChatBedrockInvocationsAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: capitalpulse-chat-bedrock-invocations-${self:provider.stage}
+        AlarmDescription: Bedrock Invocations sum greater than 200 in one hour
+        EvaluationPeriods: 1
+        DatapointsToAlarm: 1
+        Threshold: 200
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        Metrics:
+          - Id: invocations
+            Expression: 'SELECT SUM(Invocations) FROM SCHEMA("AWS/Bedrock", ModelId)'
+            Period: 3600
+            ReturnData: true
+        AlarmActions:
+          - Ref: ChatAlertsTopic
     GatewayResponseDefault5XX:
       Type: AWS::ApiGateway::GatewayResponse
       Properties:

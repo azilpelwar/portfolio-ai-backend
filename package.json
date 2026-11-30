@@ -5,9 +5,13 @@
   "main": "src/functions/portfolio-analyzer/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.evals.json --noEmit",
     "test": "jest",
+    "eval": "node --experimental-strip-types evals/run.ts",
+    "kb:ingest": "node --experimental-strip-types scripts/ingest-kb.mts",
+    "kb:backfill-transactions": "node --experimental-strip-types scripts/backfill-transaction-embeddings.mts",
     "db:ci-setup": "node scripts/db-ci-setup.js",
+    "classify:fetch": "npm --prefix jobs/market-data run build && node jobs/market-data/dist/index.js fetch-sources",
     "deploy:dev": "yarn build && serverless deploy --stage dev",
     "deploy:prod": "yarn build && serverless deploy --stage prod",
     "local": "serverless offline start",
@@ -41,6 +45,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.478.0",
+    "@aws-sdk/client-cloudwatch": "3.478.0",
     "@clerk/backend": "^1.0.0",
     "axios": "^1.6.2",
     "googleapis": "^140.0.0",

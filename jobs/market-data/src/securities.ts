@@ -1,7 +1,20 @@
-import type { DbPool } from './db.js';
+import type { DbPool, Queryable } from './db.js';
 import { log } from './logger.js';
+import type { SectorClassificationUpdate } from './sectors/types.js';
 import { isUnsupportedInstrument, mapHolding } from './symbols.js';
 import type { JobStats, Market, PricedSecurity } from './types.js';
+
+export const BENCHMARKS: Array<{
+  market: Market;
+  symbol: string;
+  exchange: string;
+  currency: string;
+  name: string;
+}> = [
+  { market: 'US', symbol: 'SPY', exchange: 'NYSE', currency: 'USD', name: 'SPDR S&P 500 ETF' },
+  { market: 'CA', symbol: 'XIU', exchange: 'TSX', currency: 'CAD', name: 'iShares Core S&P/TSX 60' },
+  { market: 'IN', symbol: 'NIFTYBEES', exchange: 'NSE', currency: 'INR', name: 'Nippon India ETF Nifty BeES' },
+];
 
 interface HoldingRow {
   id: number;
@@ -107,6 +120,10 @@ export async function syncSecurities(
   stats: JobStats,
   dryRun: boolean,
 ): Promise<PricedSecurity[]> {
+  for (const benchmark of BENCHMARKS) {
+    await insertSecurity(pool, { ...benchmark, isin: null }, dryRun, () => 0);
+  }
+
   const holdings = await pool.query<HoldingRow>(
     `SELECT id, symbol, currency, exchange, company_name, isin
      FROM holdings
@@ -218,9 +235,12 @@ export async function syncSecurities(
     `SELECT s.id, s.market, s.symbol, s.exchange, s.isin, s.currency, s.symbol_overrides, s.first_price_date::text
      FROM securities s
      WHERE s.is_active
-       AND EXISTS (
-       SELECT 1 FROM holdings h WHERE h.security_id = s.id AND h.shares > 0
-     )`,
+       AND (
+         EXISTS (
+           SELECT 1 FROM holdings h WHERE h.security_id = s.id AND h.shares > 0
+         )
+         OR (s.market, s.symbol) IN (('US', 'SPY'), ('CA', 'XIU'), ('IN', 'NIFTYBEES'))
+       )`,
   );
 
   if (dryRun) {
@@ -240,4 +260,55 @@ export async function syncSecurities(
     symbolOverrides: row.symbol_overrides ?? {},
     firstPriceDate: row.first_price_date,
   }));
+}
+
+/**
+ * Upsert sector classification columns for one security.
+ * Never writes sector_override or asset_type_override (manual; never overwritten).
+ * Returns false in dry-run (no write) or when the row is missing.
+ */
+export async function applySectorClassification(
+  db: Queryable,
+  update: SectorClassificationUpdate,
+  dryRun: boolean,
+): Promise<boolean> {
+  if (dryRun) {
+    const existing = await db.query<{ id: number }>(
+      'SELECT id FROM securities WHERE id = $1',
+      [update.securityId],
+    );
+    return existing.rows.length > 0;
+  }
+
+  // sector_override and asset_type_override are intentionally absent from SET.
+  // Rule 1 (override set): only stamp classification metadata; leave asset_type/sector alone.
+  const result = update.skipAssetTypeWrite
+    ? await db.query(
+        `UPDATE securities
+         SET classification_source = $1,
+             classified_at = now(),
+             updated_at = now()
+         WHERE id = $2`,
+        [update.classificationSource, update.securityId],
+      )
+    : await db.query(
+        `UPDATE securities
+         SET asset_type = $1,
+             sector = $2,
+             industry = $3,
+             country = COALESCE($4, country),
+             classification_source = $5,
+             classified_at = now(),
+             updated_at = now()
+         WHERE id = $6`,
+        [
+          update.assetType,
+          update.sector,
+          update.industry,
+          update.country,
+          update.classificationSource,
+          update.securityId,
+        ],
+      );
+  return (result.rowCount ?? 0) > 0;
 }
