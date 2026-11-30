@@ -4,6 +4,7 @@
  */
 
 const db = require('../connection');
+const { fxRateSql, DEFAULT_DISPLAY_CURRENCY } = require('./fx-sql');
 
 // ============================================================================
 // ALLOCATION ANALYTICS
@@ -120,24 +121,44 @@ async function getTopHoldings(userId, limit = 10) {
 // ============================================================================
 
 /**
- * Get overall performance summary
+ * Holdings with a per-row FX rate into `$2` (display currency) as of `$3`.
+ * Shared by the two summary queries so totals are never summed across currencies.
+ * Rows whose rate is NULL (no fx_rates row within the lookback) drop out of the
+ * SUMs and are counted in missing_fx_count.
+ */
+function convertedHoldingsCte() {
+    return `
+        WITH h AS (
+            SELECT
+                holdings.*,
+                ${fxRateSql('holdings.currency', '$2::text', '$3::date')} AS fx
+            FROM holdings
+            WHERE holdings.user_id = $1 AND holdings.shares > 0
+        )`;
+}
+
+/**
+ * Get overall performance summary, converted into one display currency.
  * @param {string} userId - User ID
+ * @param {string} currency - Display currency (USD, CAD, INR)
+ * @param {string} [asOfDate] - FX valuation date (YYYY-MM-DD), default Toronto today
  * @returns {Promise<Object>} - Performance summary object
  */
-async function getPerformanceSummary(userId) {
-    const query = `
+async function getPerformanceSummary(userId, currency = DEFAULT_DISPLAY_CURRENCY, asOfDate = torontoToday()) {
+    const query = `${convertedHoldingsCte()}
         SELECT 
-            SUM(total_invested) as total_invested,
-            SUM(current_value) as total_value,
-            SUM(pnl) as total_pnl,
-            ROUND(SUM(pnl) / NULLIF(SUM(total_invested), 0) * 100, 2) as return_percentage,
-            SUM(day_change) as total_day_change,
-            ROUND(SUM(day_change) / NULLIF(SUM(current_value) - SUM(day_change), 0) * 100, 2) as day_change_percentage
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+            SUM(total_invested * fx) as total_invested,
+            SUM(current_value * fx) as total_value,
+            SUM(pnl * fx) as total_pnl,
+            ROUND(SUM(pnl * fx) / NULLIF(SUM(total_invested * fx), 0) * 100, 2) as return_percentage,
+            SUM(day_change * fx) as total_day_change,
+            ROUND(SUM(day_change * fx) / NULLIF(SUM(current_value * fx) - SUM(day_change * fx), 0) * 100, 2) as day_change_percentage,
+            COUNT(*) as holdings_count,
+            COUNT(*) FILTER (WHERE fx IS NULL) as missing_fx_count
+        FROM h
     `;
     
-    const result = await db.queryOne(query, [userId]);
+    const result = await db.queryOne(query, [userId, currency, asOfDate]);
     return result || {};
 }
 
@@ -218,28 +239,30 @@ async function getPnlByCurrency(userId) {
 // ============================================================================
 
 /**
- * Get overall portfolio summary statistics
+ * Get overall portfolio summary statistics, converted into one display currency.
  * @param {string} userId - User ID
+ * @param {string} currency - Display currency (USD, CAD, INR)
+ * @param {string} [asOfDate] - FX valuation date (YYYY-MM-DD), default Toronto today
  * @returns {Promise<Object>} - Overall summary object
  */
-async function getOverallSummary(userId) {
-    const query = `
+async function getOverallSummary(userId, currency = DEFAULT_DISPLAY_CURRENCY, asOfDate = torontoToday()) {
+    const query = `${convertedHoldingsCte()}
         SELECT 
-            SUM(current_value) as total_value,
-            SUM(total_invested) as total_invested,
-            SUM(pnl) as total_pnl,
-            ROUND(SUM(pnl) / NULLIF(SUM(total_invested), 0) * 100, 2) as return_percentage,
+            SUM(current_value * fx) as total_value,
+            SUM(total_invested * fx) as total_invested,
+            SUM(pnl * fx) as total_pnl,
+            ROUND(SUM(pnl * fx) / NULLIF(SUM(total_invested * fx), 0) * 100, 2) as return_percentage,
             COUNT(*) as holdings_count,
-            SUM(day_change) as day_change,
-            ROUND(SUM(day_change) / NULLIF(SUM(current_value) - SUM(day_change), 0) * 100, 2) as day_change_percentage,
+            SUM(day_change * fx) as day_change,
+            ROUND(SUM(day_change * fx) / NULLIF(SUM(current_value * fx) - SUM(day_change * fx), 0) * 100, 2) as day_change_percentage,
             COUNT(DISTINCT currency) as currencies_count,
             COUNT(DISTINCT COALESCE(institution_name, broker_source)) as brokers_count,
+            COUNT(*) FILTER (WHERE fx IS NULL) as missing_fx_count,
             MAX(updated_at) as last_updated
-        FROM holdings
-        WHERE user_id = $1 AND shares > 0
+        FROM h
     `;
     
-    return await db.queryOne(query, [userId]);
+    return await db.queryOne(query, [userId, currency, asOfDate]);
 }
 
 /**

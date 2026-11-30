@@ -258,7 +258,7 @@ async function findWithHoldingsCount(client, itemId) {
     SELECT 
       pa.*,
       COUNT(h.id) as holdings_count,
-      SUM(h.quantity * h.current_price) as total_value
+      SUM(h.shares * h.current_price) as total_value
     FROM plaid_accounts pa
     LEFT JOIN holdings h ON pa.id = h.plaid_account_id
     WHERE pa.plaid_item_id = $1 AND pa.is_active = true
@@ -285,7 +285,7 @@ async function findWithDetails(client, accountId) {
       pi.status as item_status,
       pi.last_sync,
       COUNT(h.id) as holdings_count,
-      SUM(h.quantity * h.current_price) as total_value
+      SUM(h.shares * h.current_price) as total_value
     FROM plaid_accounts pa
     JOIN plaid_items pi ON pa.plaid_item_id = pi.id
     LEFT JOIN holdings h ON pa.id = h.plaid_account_id

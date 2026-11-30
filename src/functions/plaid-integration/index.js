@@ -1,9 +1,11 @@
+const { requestSummary } = require('../../shared/request-log');
 const { Configuration, PlaidApi, PlaidEnvironments } = require('plaid');
 const { getPool } = require('../../database/connection');
 const PlaidItems = require('../../database/models/plaidItems');
 const PlaidAccounts = require('../../database/models/plaidAccounts');
 const Holdings = require('../../database/models/holdings');
 const portfoliosModel = require('../../database/models/portfolios');
+const { plaidHoldingMoney } = require('./cost-basis');
 
 // Initialize Plaid client
 const configuration = new Configuration({
@@ -52,7 +54,7 @@ const getUserIdFromToken = (event) => {
  * Handles all Plaid-related operations via action parameter
  */
 exports.handler = async (event) => {
-  console.log('Plaid Integration Event:', JSON.stringify(event, null, 2));
+  console.log('Plaid Integration Event (summary):', JSON.stringify(requestSummary(event)));
   
   // Handle CORS preflight requests
   if (event.httpMethod === 'OPTIONS') {
@@ -93,10 +95,7 @@ exports.handler = async (event) => {
     }
   } catch (error) {
     console.error('Handler Error:', error);
-    return response(500, { 
-      error: error.message,
-      stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
-    });
+    return response(500, { error: 'Internal server error' });
   }
 };
 
@@ -638,11 +637,9 @@ async function syncHoldingsForItem(accessToken, plaidItemId, accounts, client) {
       const shares = parseFloat(holding.quantity) || 0;
       console.log(`  💼 Processing: ${symbol} (${shares} shares)`);
       
-      const currentPrice = parseFloat(holding.institution_price) || 0;
-      const averagePrice = currentPrice; // Use current price as average for Plaid holdings
-      const totalInvested = shares * averagePrice;
-      const currentValue = shares * currentPrice;
-      const pnl = currentValue - totalInvested;
+      // cost_basis is Plaid's total cost for the position; average = cost_basis / quantity.
+      // Unknown cost -> average_price 0, total_invested/pnl NULL (never fake it with the current price).
+      const { currentPrice, averagePrice, totalInvested, currentValue, pnl } = plaidHoldingMoney(holding);
       
       // Get account name from plaid_accounts
       const accountInfo = await client.query(

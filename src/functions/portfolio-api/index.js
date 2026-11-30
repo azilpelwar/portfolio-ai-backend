@@ -5,6 +5,7 @@
  * Uses PostgreSQL with connection pooling
  */
 
+const { requestSummary } = require('../../shared/request-log');
 const usersModel = require('../../database/models/users');
 const portfoliosModel = require('../../database/models/portfolios');
 const holdingsModel = require('../../database/models/holdings');
@@ -409,7 +410,7 @@ async function getHolding(userId, symbol) {
 // ============================================================================
 
 exports.handler = async (event) => {
-    console.log('Received event:', JSON.stringify(event, null, 2));
+    console.log('Received event (summary):', JSON.stringify(requestSummary(event)));
     
     try {
         // Handle CORS preflight requests
@@ -543,7 +544,8 @@ exports.handler = async (event) => {
         
         return createResponse(statusCode, {
             error: 'Portfolio API Error',
-            message: error.message,
+            // 4xx messages are our own validation/auth text; never echo 5xx internals
+            message: statusCode < 500 ? error.message : 'Something went wrong. Please try again.',
             timestamp: new Date().toISOString()
         });
     }

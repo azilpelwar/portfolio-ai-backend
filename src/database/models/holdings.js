@@ -47,7 +47,10 @@ async function createHolding(userId, holdingData) {
             total_invested, current_value, pnl, notes, tags
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-        ON CONFLICT (user_id, symbol, broker_source)
+        -- Must match the partial unique index idx_holdings_unique_manual
+        -- (user_id, symbol, broker_source) WHERE plaid_account_id IS NULL;
+        -- without the predicate Postgres cannot infer the index and every insert fails.
+        ON CONFLICT (user_id, symbol, broker_source) WHERE plaid_account_id IS NULL
         DO UPDATE SET
             shares = holdings.shares + EXCLUDED.shares,
             average_price = ((holdings.total_invested + EXCLUDED.total_invested) / (holdings.shares + EXCLUDED.shares)),

@@ -160,7 +160,8 @@ describe('currency getRates', () => {
 
         expect(response.statusCode).toBe(500);
         expect(JSON.stringify(body)).not.toContain('db-secret-host');
-        expect(body.details).toBe('Failed to load exchange rates');
+        expect(body.error).toBe('Failed to perform currency conversion');
+        expect(body.details).toBeUndefined();
         expect(axios.get).not.toHaveBeenCalled();
     });
 

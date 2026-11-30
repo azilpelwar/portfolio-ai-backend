@@ -60,7 +60,7 @@ exports.handler = async (event) => {
     } catch (error) {
         console.error('Webhook processing error:', error);
         return createResponse(400, { 
-            error: error.message 
+            error: 'Webhook processing failed'
         });
     }
 };

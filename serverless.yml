@@ -83,7 +83,16 @@ functions:
       - http:
           path: /data-fetch
           method: post
-          cors: true
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
     environment:
       FUNCTION_NAME: data-fetcher
 
@@ -93,7 +102,16 @@ functions:
       - http:
           path: /currency-convert
           method: post
-          cors: true
+          authorizer:
+            name: clerkAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 300
+          cors:
+            origin: '*'
+            headers:
+              - Content-Type
+              - Authorization
 
   portfolioApi:
     handler: src/functions/portfolio-api/index.handler

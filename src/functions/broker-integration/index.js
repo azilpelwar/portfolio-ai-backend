@@ -313,8 +313,7 @@ async function initiateAuth(event) {
     } catch (error) {
         console.error('Error initiating auth:', error);
         return createResponse(500, {
-            error: 'Failed to initiate authentication',
-            details: error.message
+            error: 'Failed to initiate authentication'
         });
     }
 }
@@ -404,8 +403,7 @@ async function handleKiteSpecificCallback(event) {
     } catch (error) {
         console.error('Error handling Kite callback:', error);
         return createResponse(500, {
-            error: 'Failed to complete Kite authentication',
-            details: error.message
+            error: 'Failed to complete Kite authentication'
         });
     }
 }
@@ -643,7 +641,7 @@ async function syncHoldings(event) {
                 console.error(`Error processing holding ${kiteHolding.tradingsymbol}:`, error);
                 errors.push({
                     symbol: kiteHolding.tradingsymbol,
-                    error: error.message
+                    error: 'Failed to sync this holding'
                 });
             }
         }
@@ -664,8 +662,7 @@ async function syncHoldings(event) {
     } catch (error) {
         console.error('Error syncing holdings:', error);
         return createResponse(500, {
-            error: 'Failed to sync holdings',
-            details: error.message
+            error: 'Failed to sync holdings'
         });
     }
 }
@@ -688,8 +685,7 @@ async function getBrokerStatus(event) {
     } catch (error) {
         console.error('Error getting broker status:', error);
         return createResponse(500, {
-            error: 'Failed to get broker status',
-            details: error.message
+            error: 'Failed to get broker status'
         });
     }
 }
@@ -731,8 +727,7 @@ async function disconnectBroker(event) {
         console.error('Error disconnecting broker:', error);
         console.error('Error stack:', error.stack);
         return createResponse(500, {
-            error: 'Failed to disconnect broker',
-            details: error.message
+            error: 'Failed to disconnect broker'
         });
     }
 }
@@ -814,8 +809,7 @@ exports.handler = async (event) => {
         console.error('Unhandled error in broker integration:', error);
         console.error('Error stack:', error.stack);
         return createResponse(500, {
-            error: 'Internal server error',
-            details: error.message
+            error: 'Internal server error'
         });
     }
 };

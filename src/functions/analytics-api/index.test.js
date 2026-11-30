@@ -111,3 +111,81 @@ describe('analytics history', () => {
         );
     });
 });
+
+describe('analytics summary and performance display currency', () => {
+    const freshness = {
+        pricesAsOf: '2026-11-27',
+        pricesAsOfByMarket: {},
+        stalePriceCount: 0,
+        fxAsOf: '2026-11-27',
+        lastSnapshotDate: '2026-11-27',
+        lastSync: null
+    };
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        analyticsModel.getCurrencies.mockResolvedValue(['INR', 'USD']);
+        analyticsModel.getBrokers.mockResolvedValue(['kite']);
+        analyticsModel.getDataFreshness.mockResolvedValue(freshness);
+        analyticsModel.getTopWinners.mockResolvedValue([]);
+        analyticsModel.getTopLosers.mockResolvedValue([]);
+        analyticsModel.getPnlByCurrency.mockResolvedValue([]);
+    });
+
+    test('summary defaults to CAD and labels the converted totals', async () => {
+        analyticsModel.getOverallSummary.mockResolvedValue({
+            total_value: '280.00',
+            total_invested: '182.00',
+            total_pnl: '98.00',
+            holdings_count: '3',
+            missing_fx_count: '1'
+        });
+
+        const response = await handler(authed({ action: 'summary' }));
+        const body = JSON.parse(response.body);
+
+        expect(response.statusCode).toBe(200);
+        expect(analyticsModel.getOverallSummary).toHaveBeenCalledWith('user_123', 'CAD');
+        expect(body.currency).toBe('CAD');
+        expect(body.totalValue).toBe(280);
+        expect(body.missingFxCount).toBe(1);
+        expect(body.message).toBeUndefined();
+    });
+
+    test('summary passes an explicit currency through', async () => {
+        analyticsModel.getOverallSummary.mockResolvedValue({ holdings_count: '0' });
+
+        const response = await handler(authed({ action: 'summary', currency: 'inr' }));
+        const body = JSON.parse(response.body);
+
+        expect(analyticsModel.getOverallSummary).toHaveBeenCalledWith('user_123', 'INR');
+        expect(body.currency).toBe('INR');
+        expect(body.message).toBe('No holdings found');
+    });
+
+    test('performance rejects an unsupported currency with 400', async () => {
+        const response = await handler(authed({ action: 'performance', currency: 'EUR' }));
+
+        expect(response.statusCode).toBe(400);
+        expect(analyticsModel.getPerformanceSummary).not.toHaveBeenCalled();
+    });
+
+    test('performance summary is converted into the requested currency', async () => {
+        analyticsModel.getPerformanceSummary.mockResolvedValue({
+            total_value: '100',
+            total_invested: '80',
+            total_pnl: '20',
+            holdings_count: '1',
+            missing_fx_count: '0'
+        });
+
+        const response = await handler(authed({ action: 'performance', currency: 'USD' }));
+        const body = JSON.parse(response.body);
+
+        expect(analyticsModel.getPerformanceSummary).toHaveBeenCalledWith('user_123', 'USD');
+        expect(body.currency).toBe('USD');
+        expect(body.summary.currency).toBe('USD');
+        expect(body.summary.totalPnl).toBe(20);
+        expect(body.summary.missingFxCount).toBe(0);
+    });
+});

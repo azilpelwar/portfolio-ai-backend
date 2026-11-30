@@ -4,6 +4,7 @@
  * Syncs bank transactions from Gmail emails using AI extraction
  */
 
+const { requestSummary } = require('../../shared/request-log');
 const db = require('../../database/connection');
 const GmailService = require('../gmail-auth/gmailService');
 const AIExtractor = require('./aiExtractor');
@@ -218,7 +219,7 @@ async function syncTransactions(event) {
       });
     }
     
-    return createResponse(500, { error: 'Transaction sync failed', message: error.message });
+    return createResponse(500, { error: 'Transaction sync failed' });
   }
 }
 
@@ -251,7 +252,7 @@ async function getTransactions(event) {
       return createResponse(401, { error: 'Unauthorized', message: error.message });
     }
     
-    return createResponse(500, { error: 'Failed to fetch transactions', message: error.message });
+    return createResponse(500, { error: 'Failed to fetch transactions' });
   }
 }
 
@@ -276,7 +277,7 @@ async function getAccounts(event) {
       return createResponse(401, { error: 'Unauthorized', message: error.message });
     }
     
-    return createResponse(500, { error: 'Failed to fetch accounts', message: error.message });
+    return createResponse(500, { error: 'Failed to fetch accounts' });
   }
 }
 
@@ -284,7 +285,7 @@ async function getAccounts(event) {
  * Main Lambda Handler
  */
 exports.handler = async (event) => {
-  console.log('Email Transaction Parser Handler - Event:', JSON.stringify(event, null, 2));
+  console.log('Email Transaction Parser Handler - Event (summary):', JSON.stringify(requestSummary(event)));
   
   try {
     // Handle CORS preflight
@@ -308,7 +309,7 @@ exports.handler = async (event) => {
 
   } catch (error) {
     console.error('❌ Handler error:', error);
-    return createResponse(500, { error: 'Internal server error', message: error.message });
+    return createResponse(500, { error: 'Internal server error' });
   }
 };
 

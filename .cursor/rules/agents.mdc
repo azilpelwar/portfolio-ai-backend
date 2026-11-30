@@ -1,0 +1,6 @@
+---
+description: Project rules for portfolio-ai-backend (stack, commands, definition of done, guardrails)
+alwaysApply: true
+---
+
+Follow @AGENTS.md at the repo root for every task in this repository. Its guardrails are hard rules: never run schema.sql against a live DB, never deploy or merge to main, never return raw error messages on 5xx, never commit secrets, and require user confirmation for any AI-agent write.

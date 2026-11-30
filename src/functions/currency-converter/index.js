@@ -1,3 +1,4 @@
+const { requestSummary } = require('../../shared/request-log');
 const axios = require('axios');
 const db = require('../../database/connection');
 const {
@@ -38,7 +39,7 @@ let exchangeRateCache = {
 };
 
 exports.handler = async (event) => {
-    console.log('Received event:', JSON.stringify(event, null, 2));
+    console.log('Received event (summary):', JSON.stringify(requestSummary(event)));
     
     try {
         // Handle different event sources
@@ -129,7 +130,6 @@ exports.handler = async (event) => {
         
         return createResponse(500, {
             error: "Failed to perform currency conversion",
-            details: error.message,
             timestamp: new Date().toISOString()
         });
     }

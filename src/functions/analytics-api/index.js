@@ -3,7 +3,9 @@
  * Provides aggregated portfolio data for charts and visualizations
  */
 
+const { requestSummary } = require('../../shared/request-log');
 const analyticsModel = require('../../database/models/analytics');
+const { parseDisplayCurrency } = require('../../database/models/fx-sql');
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -117,20 +119,24 @@ async function getAllocationData(userId) {
 /**
  * Get P&L metrics (winners, losers, summary)
  */
-async function getPerformanceData(userId) {
+async function getPerformanceData(userId, currency) {
   try {
     console.log(`Fetching performance data for user: ${userId}`);
     
     // Execute all queries in parallel
     const [summary, winners, losers, pnlByCurrency] = await Promise.all([
-      analyticsModel.getPerformanceSummary(userId),
+      analyticsModel.getPerformanceSummary(userId, currency),
       analyticsModel.getTopWinners(userId, 5),
       analyticsModel.getTopLosers(userId, 5),
       analyticsModel.getPnlByCurrency(userId)
     ]);
     
     const response = {
+      // summary.* is converted into `currency`; winners, losers and byCurrency stay in each row's own currency
+      currency,
       summary: {
+        currency,
+        missingFxCount: parseInt(summary.missing_fx_count, 10) || 0,
         totalInvested: parseFloat(summary.total_invested) || 0,
         totalValue: parseFloat(summary.total_value) || 0,
         totalPnl: parseFloat(summary.total_pnl) || 0,
@@ -166,7 +172,7 @@ async function getPerformanceData(userId) {
     };
     
     // If no holdings found, return empty arrays with message
-    if (!summary || summary.total_value === null || summary.total_value === undefined) {
+    if (!summary || !(parseInt(summary.holdings_count, 10) > 0)) {
       return createResponse(200, {
         ...response,
         message: 'No holdings found'
@@ -184,19 +190,22 @@ async function getPerformanceData(userId) {
 /**
  * Get overall portfolio statistics
  */
-async function getSummaryData(userId) {
+async function getSummaryData(userId, currency) {
   try {
     console.log(`Fetching summary data for user: ${userId}`);
     
     // Execute all queries in parallel
     const [summary, currencies, brokers, freshness] = await Promise.all([
-      analyticsModel.getOverallSummary(userId),
+      analyticsModel.getOverallSummary(userId, currency),
       analyticsModel.getCurrencies(userId),
       analyticsModel.getBrokers(userId),
       analyticsModel.getDataFreshness(userId)
     ]);
     
     const response = {
+      // All amounts below are converted into this currency with fx_rates
+      currency,
+      missingFxCount: parseInt(summary?.missing_fx_count, 10) || 0,
       totalValue: parseFloat(summary?.total_value) || 0,
       totalInvested: parseFloat(summary?.total_invested) || 0,
       totalPnl: parseFloat(summary?.total_pnl) || 0,
@@ -218,7 +227,7 @@ async function getSummaryData(userId) {
     };
     
     // If no holdings found, return zeros with message
-    if (!summary || summary.total_value === null || summary.total_value === undefined) {
+    if (!summary || !(parseInt(summary.holdings_count, 10) > 0)) {
       return createResponse(200, {
         ...response,
         message: 'No holdings found'
@@ -365,7 +374,7 @@ function toIsoDate(value) {
 // ============================================================================
 
 exports.handler = async (event) => {
-  console.log('Received event:', JSON.stringify(event, null, 2));
+  console.log('Received event (summary):', JSON.stringify(requestSummary(event)));
   
   try {
     // Handle CORS preflight requests
@@ -396,15 +405,26 @@ exports.handler = async (event) => {
       });
     }
     
+    let currency = null;
+    if (action === 'summary' || action === 'performance') {
+      currency = parseDisplayCurrency(event.queryStringParameters?.currency);
+      if (!currency) {
+        return createResponse(400, {
+          error: 'Invalid parameters',
+          message: 'currency must be one of USD, CAD, INR'
+        });
+      }
+    }
+    
     switch (action) {
       case 'allocation':
         return await getAllocationData(userId);
         
       case 'performance':
-        return await getPerformanceData(userId);
+        return await getPerformanceData(userId, currency);
         
       case 'summary':
-        return await getSummaryData(userId);
+        return await getSummaryData(userId, currency);
 
       case 'history':
         return await getHistoryData(userId, event.queryStringParameters);
@@ -431,7 +451,8 @@ exports.handler = async (event) => {
     
     return createResponse(statusCode, {
       error: 'Analytics API Error',
-      message: error.message,
+      // 4xx messages are our own validation/auth text; never echo 5xx internals
+      message: statusCode < 500 ? error.message : 'Something went wrong. Please try again.',
       timestamp: new Date().toISOString()
     });
   }

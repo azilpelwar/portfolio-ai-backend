@@ -4,6 +4,7 @@
  * Handles Gmail OAuth flow: generate auth URL, handle callback, get status, disconnect
  */
 
+const { requestSummary } = require('../../shared/request-log');
 const { google } = require('googleapis');
 const db = require('../../database/connection');
 const usersModel = require('../../database/models/users');
@@ -80,7 +81,7 @@ async function getAuthUrl(event) {
       return createResponse(401, { error: 'Unauthorized', message: error.message });
     }
     
-    return createResponse(500, { error: 'Failed to generate auth URL', message: error.message });
+    return createResponse(500, { error: 'Failed to generate auth URL' });
   }
 }
 
@@ -259,7 +260,7 @@ async function getStatus(event) {
       return createResponse(401, { error: 'Unauthorized', message: error.message });
     }
     
-    return createResponse(500, { error: 'Failed to get connection status', message: error.message });
+    return createResponse(500, { error: 'Failed to get connection status' });
   }
 }
 
@@ -284,7 +285,7 @@ async function disconnect(event) {
       return createResponse(401, { error: 'Unauthorized', message: error.message });
     }
     
-    return createResponse(500, { error: 'Failed to disconnect Gmail', message: error.message });
+    return createResponse(500, { error: 'Failed to disconnect Gmail' });
   }
 }
 
@@ -292,7 +293,7 @@ async function disconnect(event) {
  * Main Lambda Handler
  */
 exports.handler = async (event) => {
-  console.log('Gmail Auth Handler - Event:', JSON.stringify(event, null, 2));
+  console.log('Gmail Auth Handler - Event (summary):', JSON.stringify(requestSummary(event)));
   
   try {
     // Handle CORS preflight
@@ -318,7 +319,7 @@ exports.handler = async (event) => {
 
   } catch (error) {
     console.error('❌ Handler error:', error);
-    return createResponse(500, { error: 'Internal server error', message: error.message });
+    return createResponse(500, { error: 'Internal server error' });
   }
 };
 
