@@ -80,6 +80,7 @@ jobs:
           GMAIL_REDIRECT_URI: http://localhost/oauth
           CLERK_JWT_PUBLIC_KEY: ci-placeholder
           CLERK_FRONTEND_API: ci-placeholder
+          CLERK_WEBHOOK_SECRET: whsec_ci-placeholder
           PLAID_CLIENT_ID: ci-placeholder
           PLAID_SECRET: ci-placeholder
           PLAID_ENV: sandbox

@@ -318,7 +318,8 @@ functions:
             allowCredentials: false
     environment:
       FUNCTION_NAME: user-sync
-      CLERK_WEBHOOK_SECRET: ${env:CLERK_WEBHOOK_SECRET, ''}
+      # Required (no default): deploy fails if missing rather than shipping an unverified webhook.
+      CLERK_WEBHOOK_SECRET: ${env:CLERK_WEBHOOK_SECRET}
       CLERK_SECRET_KEY: ${env:CLERK_SECRET_KEY, ''}
 
   # Plaid Integration for Investment Account Connections
@@ -441,6 +442,8 @@ functions:
       GMAIL_CLIENT_SECRET: ${env:GMAIL_CLIENT_SECRET}
       GMAIL_REDIRECT_URI: ${env:GMAIL_REDIRECT_URI}
       FRONTEND_URL: ${env:FRONTEND_URL, 'http://localhost:3000'}
+      # New connections paused (see gmail-auth/index.js). Set to 'true' only after state is session-bound.
+      GMAIL_OAUTH_ENABLED: ${env:GMAIL_OAUTH_ENABLED, 'false'}
 
   # Streaming chat agent (TypeScript → dist/). 120s so a 90s turn can finish.
   chat:

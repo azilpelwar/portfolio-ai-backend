@@ -296,9 +296,9 @@ async function handleUserDeleted(userData) {
  */
 function verifyWebhookSignature(body, headers) {
     if (!CLERK_WEBHOOK_SECRET) {
-        console.warn('CLERK_WEBHOOK_SECRET not configured, skipping signature verification');
-        console.warn('This is NOT safe for production!');
-        return JSON.parse(body); // Parse and return in development mode
+        // Fail closed: never process an unsigned payload (it can create or delete users).
+        console.error('CLERK_WEBHOOK_SECRET not configured; rejecting webhook');
+        throw new Error('Webhook secret not configured');
     }
     
     try {

@@ -14,6 +14,12 @@ const GMAIL_CLIENT_ID = process.env.GMAIL_CLIENT_ID;
 const GMAIL_CLIENT_SECRET = process.env.GMAIL_CLIENT_SECRET;
 const GMAIL_REDIRECT_URI = process.env.GMAIL_REDIRECT_URI;
 
+// New Gmail connections are paused until the OAuth flow binds `state` to the signed-in
+// session (today `state` is the raw user ID, so a crafted consent link could attach a
+// Gmail account to the wrong user). Existing connections, status and disconnect still work.
+const GMAIL_OAUTH_ENABLED = process.env.GMAIL_OAUTH_ENABLED === 'true';
+const GMAIL_PAUSED_MESSAGE = 'Connecting a new Gmail account is temporarily unavailable.';
+
 const oauth2Client = new google.auth.OAuth2(
   GMAIL_CLIENT_ID,
   GMAIL_CLIENT_SECRET,
@@ -59,6 +65,10 @@ async function getAuthUrl(event) {
     // Validate user
     const userId = getUserId(event);
 
+    if (!GMAIL_OAUTH_ENABLED) {
+      return createResponse(503, { error: 'Service Unavailable', message: GMAIL_PAUSED_MESSAGE });
+    }
+
     // Generate OAuth URL
     const scopes = [
       'https://www.googleapis.com/auth/gmail.readonly',
@@ -90,6 +100,10 @@ async function getAuthUrl(event) {
  */
 async function handleCallback(event) {
   try {
+    if (!GMAIL_OAUTH_ENABLED) {
+      return createResponse(503, { error: 'Service Unavailable', message: GMAIL_PAUSED_MESSAGE });
+    }
+
     const { code, state: userId } = event.queryStringParameters || {};
 
     if (!code || !userId) {
