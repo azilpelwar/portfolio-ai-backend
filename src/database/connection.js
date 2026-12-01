@@ -62,14 +62,17 @@ function getPool() {
             // Don't exit process, but log the error
         });
         
-        // Log pool connections
-        pool.on('connect', () => {
-            console.log('New client connected to PostgreSQL pool');
-        });
-        
-        pool.on('remove', () => {
-            console.log('Client removed from PostgreSQL pool');
-        });
+        // Log pool connections. Skipped under Jest: pg emits 'remove' just after
+        // pool.end() resolves, and a log after a test file finishes fails the run.
+        if (process.env.NODE_ENV !== 'test') {
+            pool.on('connect', () => {
+                console.log('New client connected to PostgreSQL pool');
+            });
+
+            pool.on('remove', () => {
+                console.log('Client removed from PostgreSQL pool');
+            });
+        }
     }
     
     return pool;
