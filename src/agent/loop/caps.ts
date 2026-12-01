@@ -6,6 +6,7 @@ import type { ToolDb } from '../tools/registry.js';
 import {
   GLOBAL_DAILY_CAP_USD,
   USER_DAILY_CAP_USD,
+  userMessagesPerMinute,
   USER_MONTHLY_CAP_USD,
 } from './cost.js';
 
@@ -43,6 +44,7 @@ type UsageRow = {
   user_day: string | number | null;
   user_month: string | number | null;
   global_day: string | number | null;
+  user_recent: string | number | null;
 };
 
 function num(value: string | number | null): number {
@@ -58,22 +60,36 @@ export async function checkUsageCaps(
 ): Promise<CapDecision> {
   const dayStart = utcDayStart(now);
   const monthStart = utcMonthStart(now);
+  const minuteAgo = new Date(now.getTime() - 60_000);
+  // Spend is recorded after a turn, so the cost caps alone let a burst of
+  // parallel messages through. The per-minute count of user messages closes that.
+  // LEAST(...) keeps the scan inside this month even when the minute spans the 1st.
   const result = await db.query(
     `SELECT
        COALESCE(SUM(cost_usd) FILTER (WHERE user_id = $1 AND created_at >= $2), 0) AS user_day,
        COALESCE(SUM(cost_usd) FILTER (WHERE user_id = $1 AND created_at >= $3), 0) AS user_month,
-       COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= $2), 0) AS global_day
+       COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= $2), 0) AS global_day,
+       COUNT(*) FILTER (WHERE user_id = $1 AND role = 'user' AND created_at >= $4) AS user_recent
      FROM messages
-     WHERE created_at >= $3`,
-    [userId, dayStart.toISOString(), monthStart.toISOString()],
+     WHERE created_at >= LEAST($3::timestamptz, $4::timestamptz)`,
+    [userId, dayStart.toISOString(), monthStart.toISOString(), minuteAgo.toISOString()],
   );
   const row = result.rows[0] as UsageRow | undefined;
   const userDay = num(row?.user_day ?? null);
   const userMonth = num(row?.user_month ?? null);
   const globalDay = num(row?.global_day ?? null);
+  const userRecent = num(row?.user_recent ?? null);
 
   if (reached(globalDay, GLOBAL_DAILY_CAP_USD)) {
     return { ok: false, status: 503, code: 'CHAT_DISABLED' };
+  }
+  if (userRecent >= userMessagesPerMinute()) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'USAGE_LIMIT',
+      resetAt: new Date(now.getTime() + 60_000).toISOString(),
+    };
   }
   if (reached(userDay, USER_DAILY_CAP_USD)) {
     return {

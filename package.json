@@ -7,8 +7,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.evals.json --noEmit",
     "test": "jest",
     "eval": "node --experimental-strip-types evals/run.ts",
-    "kb:ingest": "node --experimental-strip-types scripts/ingest-kb.mts",
-    "kb:backfill-transactions": "node --experimental-strip-types scripts/backfill-transaction-embeddings.mts",
+    "kb:ingest": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/ingest-kb.mts",
+    "kb:backfill-transactions": "node --env-file-if-exists=.env --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts.mjs scripts/backfill-transaction-embeddings.mts",
     "db:ci-setup": "node scripts/db-ci-setup.js",
     "classify:fetch": "npm --prefix jobs/market-data run build && node jobs/market-data/dist/index.js fetch-sources",
     "deploy:dev": "yarn build && serverless deploy --stage dev",
@@ -38,6 +38,9 @@
       "ts",
       "js",
       "json"
+    ],
+    "setupFiles": [
+      "<rootDir>/test/setup-env.js"
     ]
   },
   "dependencies": {

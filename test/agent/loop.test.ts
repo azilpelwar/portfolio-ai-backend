@@ -576,19 +576,57 @@ const logs: string[] = [];
     }
   });
 
+  it('returns 429 for a burst of more than six messages in a minute [test]', async () => {
+    const client = getToolsClient();
+    await client.query(
+      `INSERT INTO messages (conversation_id, user_id, role, content, created_at)
+       SELECT c.id, c.user_id, 'user', '[{"text":"burst"}]'::jsonb, now()
+         FROM (SELECT id, user_id FROM conversations WHERE user_id = $1 LIMIT 1) c,
+              generate_series(1, 6)`,
+      [TOOLS_USER.A],
+    );
+    const previousLimit = process.env.CHAT_MESSAGES_PER_MINUTE;
+    process.env.CHAT_MESSAGES_PER_MINUTE = '6';
+    try {
+      setBedrockClientForTests(new ScriptedBedrock([textTurn('should not run')]));
+      const before = Date.now();
+      const { status, raw, events } = await chat({ message: 'one more' });
+      expect(status).toBe(429);
+      expect(events).toHaveLength(0);
+      const body = JSON.parse(raw) as { error: { code: string; resetAt?: string } };
+      expect(body.error.code).toBe('USAGE_LIMIT');
+      const resetMs = Date.parse(body.error.resetAt ?? '');
+      expect(resetMs - before).toBeGreaterThanOrEqual(55_000);
+      expect(resetMs - before).toBeLessThanOrEqual(65_000);
+    } finally {
+      await client.query(
+        `DELETE FROM messages WHERE user_id = $1 AND role = 'user' AND content::text LIKE '%burst%'`,
+        [TOOLS_USER.A],
+      );
+      if (previousLimit === undefined) delete process.env.CHAT_MESSAGES_PER_MINUTE;
+      else process.env.CHAT_MESSAGES_PER_MINUTE = previousLimit;
+    }
+  });
+
   it('resetAt is the 1st when only the monthly cap is hit [test]', async () => {
     const client = getToolsClient();
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     await client.query(
       `INSERT INTO messages (conversation_id, user_id, role, content, cost_usd, created_at)
        SELECT id, user_id, 'assistant', '[]'::jsonb, 5.00, $2::timestamptz
          FROM conversations WHERE user_id = $1 LIMIT 1`,
-      [TOOLS_USER.A, '2026-10-02T00:00:00.000Z'],
+      // Start of the current UTC month (was a fixed October date, which broke in November).
+      [TOOLS_USER.A, monthStart.toISOString()],
     );
     try {
       const { status, raw } = await chat({ message: 'month' });
       expect(status).toBe(429);
       const body = JSON.parse(raw) as { error: { resetAt?: string } };
-      expect(body.error.resetAt).toBe(nextUtcMonth(new Date()));
+      // On the 1st the row also counts toward today, so the daily reset comes first.
+      expect(body.error.resetAt).toBe(
+        now.getUTCDate() === 1 ? nextUtcMidnight(now) : nextUtcMonth(now),
+      );
     } finally {
       await client.query(
         `DELETE FROM messages WHERE user_id = $1 AND cost_usd = 5.00`,

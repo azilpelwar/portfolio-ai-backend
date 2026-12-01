@@ -320,7 +320,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const runs = Number(process.env.EVAL_RUNS ?? (mock ? '2' : '2'));
-  const threshold = mock ? EVAL_CASES.length : 14;
+  // Live: keep the original 14-of-23 pass ratio (~61%) as cases are added.
+  const threshold = mock ? EVAL_CASES.length : Math.ceil((EVAL_CASES.length * 14) / 23);
   const enforceNumbers = mock || process.env.EVAL_CHECK_NUMBERS === '1';
 
   let server: { close: (cb: () => void) => void } | null = null;

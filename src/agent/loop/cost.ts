@@ -28,6 +28,15 @@ export const USER_DAILY_CAP_USD = 0.5;
 export const USER_MONTHLY_CAP_USD = 5;
 export const GLOBAL_DAILY_CAP_USD = 5;
 
+/** Max chat messages one user can send in a rolling minute (burst guard). */
+export const USER_MESSAGES_PER_MINUTE = 6;
+
+/** Per-minute limit; CHAT_MESSAGES_PER_MINUTE overrides it (tests raise it). */
+export function userMessagesPerMinute(): number {
+  const n = Number(process.env.CHAT_MESSAGES_PER_MINUTE);
+  return Number.isFinite(n) && n > 0 ? n : USER_MESSAGES_PER_MINUTE;
+}
+
 export const HISTORY_LIMIT = 20;
 
 export function chatModelId(): string {

@@ -4,7 +4,7 @@
  * cannot apply migration 005.
  */
 import path from 'node:path';
-import { deterministicEmbedding, setEmbedderForTests } from '../../src/agent/kb/embed';
+import { deterministicEmbedding, EMBEDDING_DIMS, setEmbedderForTests } from '../../src/agent/kb/embed';
 import { ingestKnowledge } from '../../src/agent/kb/ingest';
 import { runTool } from '../../src/agent/tools/registry';
 import { registerSearchTools } from '../../src/agent/tools/registerSearchTools';
@@ -33,11 +33,17 @@ if (process.env.CI === 'true' && !shouldRunToolsDb) {
         'pgvector is not installed. CI uses pgvector/pgvector:pg16 and migration 005.',
       );
     }
-    setEmbedderForTests(async (text) => deterministicEmbedding(text));
+    // The hash embedding is not semantic, so give FHSA text its own direction;
+    // otherwise which 5 of the ~35 articles come back is down to ordering luck.
+    const fhsaAware = async (text: string): Promise<number[]> => {
+      if (!/fhsa/i.test(text)) return deterministicEmbedding(text);
+      const vec = new Array<number>(EMBEDDING_DIMS).fill(0);
+      vec[1] = 1;
+      return vec;
+    };
+    setEmbedderForTests(fhsaAware);
     registerSearchTools();
-    await ingestKnowledge(client, path.join(__dirname, '../../kb'), async (text) =>
-      deterministicEmbedding(text),
-    );
+    await ingestKnowledge(client, path.join(__dirname, '../../kb'), fhsaAware);
     await client.query(
       `UPDATE bank_transactions
           SET description_embedding = $2::vector
