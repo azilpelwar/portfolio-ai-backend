@@ -1,520 +1,180 @@
-# Portfolio AI Backend
+# CapitalPulse — Backend
 
-AI-powered portfolio manager backend with AWS services and PostgreSQL database.
+API, AI assistant and nightly market-data job for [CapitalPulse](https://capitalpulse.app), a multi-currency (USD / CAD / INR) portfolio tracker for people with investments in the US, Canada and India.
 
-## 🚀 Features
+The frontend lives in [`portfolio-ai-frontend`](https://github.com/azilpelwar/portfolio-ai-frontend). Coding agents (and humans who want the short version) should start with [`AGENTS.md`](AGENTS.md).
 
-- **Portfolio Management**: Track stock holdings across multiple portfolios
-- **Plaid Integration**: Connect 1000+ US/Canadian brokers (TD Ameritrade, Fidelity, Questrade, Wealthsimple, etc.)
-- **Kite Integration**: Direct integration with Zerodha for Indian brokers
-- **Multi-Currency Support**: USD, CAD, INR with automatic conversion
-- **Real-time Sync**: Automatic portfolio synchronization from brokers
-- **AI Analysis**: Portfolio insights using AWS Bedrock (Claude)
-- **Secure**: Clerk JWT authentication, encrypted broker credentials
-- **Scalable**: PostgreSQL on EC2 with connection pooling
+## What it does
 
-## 📋 Tech Stack
+- **Portfolio**: holdings in their original currency, converted on read using stored daily FX rates.
+- **Broker sync**: Plaid (US/Canadian brokers, currently sandbox) and Zerodha Kite (India). Connections are read-only.
+- **Analytics**: allocation, performance, net-worth history and data freshness, all FX-converted in SQL.
+- **AI assistant** (`/chat`): a streaming agent on Amazon Bedrock.
+  - Claude Haiku / Sonnet behind a router.
+  - Typed read-only tools for holdings, summary, net-worth history, prices, FX, transactions, transaction search, watchlist and knowledge-base search.
+  - Charts computed by the server, never written by the model.
+  - Confirm-before-write: the agent proposes watchlist and memory changes, and nothing is saved until the user confirms.
+  - Conversations, summaries and long-term memory.
+  - Guardrails: finance-only scope, prompt-injection handling, never guesses numbers, analysis not advice, no trades.
+- **Usage limits**: $0.50 per user per day, $5 per user per month, a $5 per day global kill switch, and 6 messages per user per minute.
+- **Knowledge base**: Markdown articles in `kb/` embedded into Postgres with `pgvector`. Transaction search is hybrid (keyword + vector).
+- **Market data**: nightly ECS Fargate jobs on weekdays (Step Functions + EventBridge Scheduler) store end-of-day prices, FX rates and portfolio snapshots.
+- **Bank transactions**: Gmail OAuth plus an email-transaction parser. New Gmail connections are currently paused (see [Security](#security)).
 
-- **Runtime**: Node.js 18+
-- **Database**: PostgreSQL 15+ (EC2 t4g.micro, Elastic IP)
-- **Cloud**: AWS Lambda, API Gateway, EC2
-- **Framework**: Serverless Framework
-- **Authentication**: Clerk JWT
-- **Financial Data**: Plaid (1000+ institutions)
-- **Broker APIs**: Kite Connect, Plaid Investments
-- **AI**: AWS Bedrock (Claude)
-
-## 🏗️ Architecture
+## Architecture
 
 ```
-         ┌──────────┐
-         │  Clerk   │ (Authentication)
-         └────┬─────┘
-              │
-    ┌─────────▼─────────┐
-    │   API Gateway     │
-    │   + Authorizer    │
-    └────────┬──────────┘
-             │
-    ┌────────┴──────┬─────────┬──────────┐
-    │               │         │          │
-┌───▼────┐ ┌───────▼──┐ ┌───▼────┐ ┌──▼──────┐
-│Portfolio│ │ Broker   │ │Currency│ │AI Analyze│
-│  API   │ │ Int.     │ │Convert │ │          │
-└───┬────┘ └──┬───────┘ └───┬────┘ └──┬───────┘
-    │         │             │          │
-    └─────────┴─────────────┴──────────┘
-                      │
-               ┌──────▼──────┐
-               │ PostgreSQL  │
-               │  (EC2 t4g)  │
-               └─────────────┘
+Browser (capitalpulse.app, S3 + Cloudflare)
+   │  Clerk session JWT
+   ▼
+API Gateway (REST) ── clerkAuthorizer (Lambda, JWT)
+   │
+   ├── src/functions/*  JS handlers: portfolio, analytics, brokers (Kite, Plaid),
+   │                    currency, data-fetch, Gmail + email parser, Clerk webhook
+   └── src/agent/*      TS agent: /chat (streaming NDJSON), /chat/confirm, /chart,
+                        /conversations, /memories  ──►  Amazon Bedrock
+   │
+   ▼
+PostgreSQL 15 + pgvector on EC2 t4g.micro (TLS)
+   ▲
+   └── jobs/market-data  ECS Fargate, nightly: prices + FX ► portfolio snapshots
 ```
 
-## 🔧 Setup
+## Tech stack
 
-### Prerequisites
+| Area | Choice |
+| --- | --- |
+| Runtime | Node.js 22 on AWS Lambda (`nodejs22.x`) |
+| API | API Gateway REST + Lambda authorizer, Serverless Framework v3 |
+| Database | PostgreSQL 15 + `pgvector` on EC2 (self-hosted to keep cost low) |
+| Auth | Clerk (JWT authorizer, Svix-verified user-sync webhook) |
+| AI | Amazon Bedrock: Claude Sonnet 4.6, Claude Haiku 4.5, Bedrock embeddings |
+| Market data | Docker job on ECS Fargate: Alpha Vantage, Tiingo, Yahoo, NSE/BSE, Frankfurter |
+| Language | JavaScript for legacy handlers, TypeScript (strict) for the agent and the job |
+| Package manager | yarn (`yarn.lock`) |
 
-- Node.js 18+
-- AWS Account with Lambda/EC2 access
-- Serverless Framework CLI
+## Getting started
 
-### 1. Clone Repository
+Requires Node.js 22, yarn and, for DB-backed tests, PostgreSQL 16 with `pgvector`.
 
 ```bash
-git clone git@github.com:azilpelwar/portfolio-ai-backend.git
+git clone https://github.com/azilpelwar/portfolio-ai-backend.git
 cd portfolio-ai-backend
+yarn install --frozen-lockfile
+cp .env.example .env   # fill in real values; never commit .env
+yarn typecheck
+yarn test
+yarn eval
 ```
 
-### 2. Install Dependencies
+`yarn test` skips the DB-backed suites unless `CI=true` and a disposable Postgres is configured. To run the same setup as CI:
 
 ```bash
-npm install
+docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=portfolio_ai pgvector/pgvector:pg16
+export CI=true DB_HOST=localhost DB_PORT=5432 DB_NAME=portfolio_ai DB_USER=postgres DB_PASSWORD=postgres DB_SSL=false
+yarn db:ci-setup   # applies schema.sql + migrations, disposable databases only
+yarn test
 ```
 
-### 3. Configure Environment Variables
-
-Create a `.env` file in the project root with the following values:
-
-```env
-# Database (EC2 PostgreSQL - Elastic IP)
-DB_HOST=your-ec2-elastic-ip
-DB_PORT=5432
-DB_NAME=portfolio_ai
-DB_USER=portfolio_user
-DB_PASSWORD=your-password
-DB_SSL=false
-
-# Clerk Authentication
-CLERK_JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----
-Your_Clerk_Public_Key_Here
------END PUBLIC KEY-----"
-CLERK_FRONTEND_API=your-app.clerk.accounts.dev
-CLERK_WEBHOOK_SECRET=whsec_your_webhook_secret
-CLERK_SECRET_KEY=sk_test_your_secret_key
-
-# Kite (Zerodha)
-KITE_API_KEY=your-kite-api-key
-KITE_API_SECRET=your-kite-api-secret
-KITE_REDIRECT_URL=https://your-domain.com/auth/kite/callback
-
-# Plaid Integration
-PLAID_CLIENT_ID=your-plaid-client-id
-PLAID_SECRET=your-plaid-secret
-PLAID_ENV=sandbox
-PLAID_REDIRECT_URI=http://localhost:3000/broker/plaid/callback
-
-# Encryption
-TOKEN_ENCRYPTION_KEY=$(openssl rand -hex 32)
-```
-
-See [docs/CLERK_SETUP.md](docs/CLERK_SETUP.md) for Clerk configuration and [docs/PLAID_INTEGRATION.md](docs/PLAID_INTEGRATION.md) for Plaid setup.
-
-### 4. Create Database and Schema
-
-**Option 1: Two-step setup (recommended)**
-```bash
-# Step 1: Create database
-psql -h your-ec2-elastic-ip \
-     -U portfolio_user \
-     -f src/database/setup.sql
-
-# Step 2: Create tables, indexes, triggers
-psql -h your-ec2-elastic-ip \
-     -U portfolio_user \
-     -d portfolio_ai \
-     -f src/database/schema.sql
-
-# Step 3 (Optional): Add test data for development only
-psql -h your-ec2-elastic-ip \
-     -U portfolio_user \
-     -d portfolio_ai \
-     -f src/database/seed.sql
-```
-
-**Option 2: Manual database creation**
-```bash
-# Step 1: Create database manually
-psql -h your-ec2-elastic-ip \
-     -U portfolio_user \
-     -c "CREATE DATABASE portfolio_ai;"
-
-# Step 2: Create tables
-psql -h your-ec2-elastic-ip \
-     -U portfolio_user \
-     -d portfolio_ai \
-     -f src/database/schema.sql
-```
-
-**Option 3: Using PostgreSQL client (pgAdmin, DBeaver, etc.)**
-1. Connect to PostgreSQL server
-2. Create new database: `portfolio_ai`
-3. Connect to `portfolio_ai` database
-4. Run `src/database/schema.sql`
-5. (Optional) Run `src/database/seed.sql` for test data
-
-**Note:** 
-- `setup.sql` creates the database (run once)
-- `schema.sql` creates tables, indexes, triggers, views, functions
-- `seed.sql` is for development/testing only. In production, create users via the API.
-
-### 5. Test Locally
-
-```bash
-# Test database connection
-node -e "require('./src/database/connection').healthCheck()"
-
-# Run serverless offline
-npm run local
-```
-
-### 6. Deploy to AWS
-
-```bash
-# Install dependencies
-npm install
-
-# Deploy to development
-npm run deploy:dev
-
-# Deploy to production
-npm run deploy:prod
-```
-
-After deployment:
-1. Save your API Gateway URL from the output
-2. Set up Clerk webhook in Dashboard (see [Clerk Setup](docs/CLERK_SETUP.md))
-3. Update webhook secret in `.env` and redeploy
-4. Test with frontend
-
-**Detailed deployment guide:** [docs/DEPLOYMENT_STEPS.md](docs/DEPLOYMENT_STEPS.md)
-
-## 📚 API Documentation
-
-**Authentication**: All protected endpoints require `Authorization: Bearer <clerk-jwt-token>` header.
-
-See [docs/CLERK_SETUP.md](docs/CLERK_SETUP.md) for authentication setup.
-
-### Portfolio API
-
-#### Get All Holdings
-```bash
-GET /portfolio
-Headers: Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-
-Response:
-{
-  "success": true,
-  "data": [
-    {
-      "symbol": "AAPL",
-      "shares": 10,
-      "averagePurchasePrice": 150.00,
-      "currentPrice": 180.00,
-      "currency": "USD",
-      "totalInvested": 1500.00,
-      "currentValue": 1800.00,
-      "pnl": 300.00
-    }
-  ]
-}
-```
-
-#### Add/Update Holding
-```bash
-POST /portfolio
-Headers: Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-Body:
-{
-  "symbol": "AAPL",
-  "shares": 10,
-  "averagePurchasePrice": 150.00,
-  "currentPrice": 180.00,
-  "currency": "USD",
-  "broker": "manual"
-}
-```
-
-#### Get Portfolio Summary
-```bash
-GET /portfolio?summary=true
-Headers: Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-
-Response:
-{
-  "holdings": [...],
-  "summary": {
-    "totalHoldings": 5,
-    "totalInvested": 50000,
-    "totalValue": 55000,
-    "totalPnl": 5000,
-    "pnlPercentage": 10.0,
-    "currencies": {
-      "USD": { ... },
-      "CAD": { ... }
-    }
-  }
-}
-```
-
-### Broker Integration API
-
-#### Connect Kite Account
-```bash
-POST /broker/kite/auth
-Headers: Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-
-Response:
-{
-  "authUrl": "https://kite.trade/connect/login?...",
-  "state": "encoded-state"
-}
-```
-
-#### Get Broker Status
-```bash
-GET /broker/status
-Headers: Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-
-Response:
-{
-  "brokers": {
-    "kite": {
-      "connected": true,
-      "connectedAt": "2024-01-01T00:00:00Z",
-      "lastSyncAt": "2024-01-15T12:00:00Z"
-    }
-  }
-}
-```
-
-#### Sync Holdings
-```bash
-GET /broker/kite/holdings
-Headers: Authorization: Bearer eyJhbGciOiJSUzI1NiIs...
-
-Response:
-{
-  "success": true,
-  "totalHoldings": 15,
-  "lastSyncAt": "2024-01-15T12:00:00Z"
-}
-```
-
-## 🗄️ Database Schema
-
-### Tables
-
-- **users** - User accounts (Clerk integration ready)
-- **portfolios** - User portfolios (supports multiple)
-- **holdings** - Stock holdings in portfolios
-- **broker_connections** - Connected broker accounts (Kite, etc.)
-- **plaid_items** - Plaid institution connections
-- **plaid_accounts** - Investment accounts from Plaid
-
-### Key Features
-
-- Normalized design with foreign keys
-- Automatic timestamp updates via triggers
-- Pre-built views for common queries
-- Helper functions for portfolio summaries
-- Optimized indexes for performance
-
-See `src/database/schema.sql` for detailed schema definition.
-
-## 🔐 Security
-
-- **Authentication**: Clerk JWT with Lambda Authorizer
-- **Authorization**: Token-based API access control
-- **Token Caching**: 5-minute authorizer cache for performance
-- **Encryption**: AES-256 for broker tokens
-- **Admin Access**: AWS SSM Session Manager (no open SSH port)
-- **SQL Injection Prevention**: Parameterized queries
-- **CORS**: Configurable cross-origin policies
-- **Webhook Verification**: Svix signature validation
-
-## 🧪 Testing
-
-```bash
-# Run tests
-npm test
-
-# Test specific function
-npm run invoke:local -- -f portfolioApi
-
-# Check database connection
-node -e "require('./src/database/connection').healthCheck()"
-```
-
-## 📊 Monitoring & Logging
-
-All Lambda functions are configured with centralized logging to CloudWatch for easy debugging and monitoring.
-
-### View All Logs Together
-
-**Option 1: Using the Helper Script** (Recommended)
-```bash
-# View logs from the last hour
-./scripts/view-logs.sh dev
-
-# Tail logs in real-time
-./scripts/view-logs.sh dev --follow
-
-# View logs from the last 30 minutes
-./scripts/view-logs.sh dev --since 30m
-```
-
-**Option 2: AWS CLI**
-```bash
-# View all function logs together
-aws logs tail \
-  /aws/lambda/portfolio-ai-backend-dev-* \
-  --follow --since 1h --format short
-```
-
-**Option 3: CloudWatch Logs Insights**
-1. Go to AWS Console → CloudWatch → Logs → Insights
-2. Select all log groups matching: `/aws/lambda/portfolio-ai-backend-*`
-3. Use one of the pre-built queries in `scripts/cloudwatch-insights-queries.md`
-
-### Pre-Built CloudWatch Queries
-
-See `scripts/cloudwatch-insights-queries.md` for ready-to-use queries:
-- All logs (most recent first)
-- Errors only
-- Specific function logs
-- API request tracking
-- Performance monitoring (slow requests)
-- User activity tracking
-- Database query monitoring
-- Cold start analysis
-
-### Log Retention
-
-Logs are retained for **14 days** by default. Adjust this in `serverless.yml`:
-```yaml
-provider:
-  logRetentionInDays: 14  # Change to 7, 30, 60, etc.
-```
-
-## 📦 Project Structure
+Environment variables are documented in [`.env.example`](.env.example) and [`docs/ENVIRONMENT_VARIABLES.md`](docs/ENVIRONMENT_VARIABLES.md).
+
+## Commands
+
+| Task | Command |
+| --- | --- |
+| Typecheck (src + evals) | `yarn typecheck` |
+| Tests (Jest, suites run serially) | `yarn test` |
+| Evals against the in-process mock | `yarn eval` |
+| Evals against a deployed API | `EVAL_BASE_URL=… EVAL_TOKEN=… yarn eval` (see [`evals/README.md`](evals/README.md)) |
+| Load KB articles into Postgres | `yarn kb:ingest` |
+| Embed existing transactions | `yarn kb:backfill-transactions` |
+| Build TypeScript | `yarn build` |
+| Run locally | `yarn local` (serverless offline) |
+| Deploy | `yarn deploy:dev` (owner only) |
+
+The `kb:*` scripts read `.env` and write to whichever database `DB_HOST` points at.
+
+## Database
+
+- **Never run `src/database/schema.sql` against a real database.** It starts with `DROP TABLE … CASCADE`. It exists for disposable CI databases (`yarn db:ci-setup`).
+- Schema changes go in numbered files under [`src/database/migrations/`](src/database/migrations/) (see its README for the apply order).
+- Production Postgres runs on EC2 with daily `pg_dump` backups to S3 (`infrastructure/setup-backup.sh`). SSL is on. The Lambdas connect with `DB_SSL=true`.
+
+## Deployment
+
+- `yarn deploy:dev` deploys the **`dev` stage, which is production** (capitalpulse.app).
+- There is no `prod` stack. `deploy:prod` would create a new, broken one, because IAM reads `/capitalpulse/dev/*` only. Don't run it.
+- Only the repo owner deploys. Agents open PRs.
+- Market-data jobs are deployed separately: [`infrastructure/MARKET_DATA_JOBS_RUNBOOK.md`](infrastructure/MARKET_DATA_JOBS_RUNBOOK.md).
+- Step-by-step guide: [`docs/DEPLOYMENT_STEPS.md`](docs/DEPLOYMENT_STEPS.md).
+
+## Security
+
+- **Auth:** every user route goes through the Clerk JWT authorizer. The user ID comes only from the verified token, and tools take no user identifier.
+- **Clerk webhook:** checked with Svix signatures. It rejects requests if the signing secret is missing, and deploys fail without it.
+- **Errors and logs:** clients get generic 5xx messages. Logs record a request summary, not the full event or tokens.
+- **Kite tokens:** encrypted with AES-256.
+- **Database:** connections use TLS.
+- **Gmail:** new Gmail connections are paused (`GMAIL_OAUTH_ENABLED=false`) until OAuth `state` is bound to the signed-in session.
+- **CI:** GitHub Actions run with read-only token permissions, and actions are pinned to commit SHAs.
+- **Reporting:** to report a vulnerability, open a GitHub issue without exploit details, or contact the author directly.
+
+## Project structure
 
 ```
-portfolio-ai-backend/
-├── src/
-│   ├── database/
-│   │   ├── setup.sql               # Database creation
-│   │   ├── schema.sql              # Tables, indexes, views
-│   │   ├── seed.sql                # Test data (dev only)
-│   │   ├── connection.js           # DB connection pool
-│   │   ├── migrations/             # Database migrations
-│   │   │   └── 002_plaid_integration.sql
-│   │   └── models/                 # Data models
-│   │       ├── users.js
-│   │       ├── portfolios.js
-│   │       ├── holdings.js
-│   │       ├── brokers.js
-│   │       ├── plaidItems.js
-│   │       └── plaidAccounts.js
-│   ├── functions/
-│   │   ├── authorizer/             # Clerk JWT authorizer
-│   │   ├── user-sync/              # Clerk webhook handler
-│   │   ├── portfolio-api/          # Portfolio CRUD
-│   │   ├── broker-integration/     # Kite OAuth & sync
-│   │   ├── plaid-integration/      # Plaid connection & sync
-│   │   ├── currency-converter/     # Multi-currency support
-│   │   ├── data-fetcher/           # Stock data fetching
-│   │   └── portfolio-analyzer/     # AI-powered analysis
-│   └── shared/
-│       ├── constants/
-│       ├── models/
-│       └── utils/
-├── scripts/
-│   ├── view-logs.sh                # Unified log viewer
-│   ├── cloudwatch-insights-queries.md # Pre-built queries
-│   └── README.md                   # Scripts documentation
-├── docs/
-│   ├── adr/                        # Architecture Decision Records
-│   │   ├── README.md               # ADR index
-│   │   └── 001-plaid-integration.md
-│   ├── API_EXAMPLES.md             # API usage examples
-│   ├── BROKER_INTEGRATION.md       # Broker setup guide
-│   ├── CLERK_SETUP.md              # Auth setup guide
-│   ├── CLERK_JWT_AUTHORIZATION.md  # JWT auth implementation
-│   ├── DEPLOYMENT_STEPS.md         # Deployment guide
-│   ├── ENVIRONMENT_VARIABLES.md    # Configuration guide
-│   ├── PLAID_INTEGRATION.md        # Plaid setup & usage
-│   └── TESTING_AUTH.md             # Auth testing guide
-├── tests/
-├── .gitignore
-├── package.json
-└── serverless.yml
+src/
+  agent/        TypeScript AI agent: handlers, loop (router, caps, cost), tools,
+                charts, confirm, memory, kb
+  functions/    JS Lambda handlers (authorizer, user-sync, portfolio-api, analytics-api,
+                broker-integration, plaid-integration, currency-converter,
+                data-fetcher, gmail-auth, email-transaction-parser)
+  database/     connection pool, models, schema.sql (CI only), migrations/
+  shared/       request logging and helpers
+jobs/market-data/   nightly prices + FX + snapshot job (Docker, ECS Fargate)
+evals/          eval cases, checks, mock Bedrock server, runner
+kb/             knowledge-base articles (Markdown)
+infrastructure/ CloudFormation for EC2 Postgres and market-data jobs, backup scripts
+scripts/        CI DB setup, KB ingest, CloudWatch alarm check, log helpers
+test/           Jest suites (agent, tools, db, functions, scripts)
+docs/           setup guides, ADRs, agent build log
 ```
 
-## 🚧 Roadmap
+## How it was built
 
-- [x] PostgreSQL migration
-- [x] Kite (Zerodha) integration
-- [x] Plaid integration (1000+ brokers)
-- [x] Clerk JWT authentication
-- [x] User sync webhook
-- [ ] Plaid webhooks for real-time updates
-- [ ] Automatic daily sync
-- [ ] Real-time price updates
-- [ ] Portfolio performance analytics
-- [ ] Tax loss harvesting suggestions
-- [ ] Mobile app API endpoints
+This project is also a working example of agent-driven development.
 
-## 📖 Documentation
+- **Planning:** specs, an API contract, milestones and a decision log were written in a Claude Project and Notion.
+- **AI assistant (milestones M0–M10):** built from that spec by four Grok bots: Lead, Backend, Frontend and Tester. Each milestone was a PR into `feat/ai-agent`. The Tester bot approved and the Lead bot merged. When those credits ran out, Cursor finished the remaining milestones on the same branch.
+- **Review and release:** Claude reviewed the branches against the spec and the real AWS state. The owner reviewed and merged the final PRs and deployed.
+- **Where to look:**
+  - PR history (for example #37–#42)
+  - [`docs/agent-build-log.md`](docs/agent-build-log.md)
+  - [`AGENTS.md`](AGENTS.md) and `.cursor/rules/`
+  - [`evals/`](evals/) and the CI workflow
 
-### Getting Started
-- [Deployment Steps](docs/DEPLOYMENT_STEPS.md) - Quick deployment guide
-- [Clerk Setup](docs/CLERK_SETUP.md) - Complete authentication setup
-- [Testing Auth](docs/TESTING_AUTH.md) - Authentication testing procedures
+## Documentation
 
-### API & Integration
-- [API Examples](docs/API_EXAMPLES.md) - Complete API usage examples
-- [Broker Integration](docs/BROKER_INTEGRATION.md) - Broker connection guide
-- [Plaid Integration](docs/PLAID_INTEGRATION.md) - Plaid setup and usage
-- [Environment Variables](docs/ENVIRONMENT_VARIABLES.md) - Configuration reference
-- [Clerk JWT Authorization](docs/CLERK_JWT_AUTHORIZATION.md) - JWT authentication implementation
+| Doc | Topic |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | Orientation and guardrails for agents and humans |
+| [docs/DEPLOYMENT_STEPS.md](docs/DEPLOYMENT_STEPS.md) | Deployment |
+| [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md) | Configuration |
+| [docs/CLERK_SETUP.md](docs/CLERK_SETUP.md), [docs/CLERK_JWT_AUTHORIZATION.md](docs/CLERK_JWT_AUTHORIZATION.md) | Auth |
+| [docs/PLAID_INTEGRATION.md](docs/PLAID_INTEGRATION.md), [docs/BROKER_INTEGRATION.md](docs/BROKER_INTEGRATION.md) | Broker integrations |
+| [docs/API_EXAMPLES.md](docs/API_EXAMPLES.md) | API examples (older endpoints) |
+| [evals/README.md](evals/README.md) | Evals |
+| [docs/adr/](docs/adr/) | Architecture decision records |
+| [infrastructure/MARKET_DATA_JOBS_RUNBOOK.md](infrastructure/MARKET_DATA_JOBS_RUNBOOK.md) | Market-data jobs |
 
-### Architecture
-- [ADR Index](docs/adr/README.md) - Architecture Decision Records
-- [ADR 001: Plaid Integration](docs/adr/001-plaid-integration.md) - Plaid integration decision
+## Status
 
-## 🤝 Contributing
+- **Live:** auth, portfolio, analytics, the AI assistant, nightly market data, and Kite and Plaid (sandbox).
+- **In progress:** bank-transaction capture (Gmail paused), transaction categorization, family view, Flinks, and moving the remaining handlers to TypeScript.
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+## License
 
-## 📄 License
+Proprietary. All rights reserved. The source is public to read; no license is granted to reuse it.
 
-MIT License - see LICENSE file for details
+## Author
 
-## 👤 Author
-
-**Ankur Zilpelwar**
-- GitHub: [@azilpelwar](https://github.com/azilpelwar)
-- Repository: [portfolio-ai-backend](https://github.com/azilpelwar/portfolio-ai-backend)
-
-## 🙏 Acknowledgments
-
-- AWS Bedrock for AI capabilities
-- Kite Connect API documentation
-- PostgreSQL community
-- Serverless Framework team
-
-## 📞 Support
-
-For issues, questions, or contributions:
-- Open an issue on GitHub
-- Check existing documentation
-- Review CloudWatch logs for errors
-
----
-
-**Ready to deploy?** Follow [docs/DEPLOYMENT_STEPS.md](docs/DEPLOYMENT_STEPS.md) for a quick 25-minute setup guide.
+**Ankur Zilpelwar** · [@azilpelwar](https://github.com/azilpelwar)
