@@ -41,7 +41,8 @@
     ],
     "setupFiles": [
       "<rootDir>/test/setup-env.js"
-    ]
+    ],
+    "maxWorkers": 1
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.478.0",
