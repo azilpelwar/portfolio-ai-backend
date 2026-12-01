@@ -621,12 +621,16 @@ const logs: string[] = [];
     );
     try {
       const { status, raw } = await chat({ message: 'month' });
+      if (now.getUTCDate() === 1) {
+        // On the 1st (UTC) every row this month is also today's spend, so $5 trips the
+        // $5 global daily kill switch first. A "monthly cap only" case can't exist today.
+        expect(status).toBe(503);
+        expect((JSON.parse(raw) as { error: { code: string } }).error.code).toBe('CHAT_DISABLED');
+        return;
+      }
       expect(status).toBe(429);
       const body = JSON.parse(raw) as { error: { resetAt?: string } };
-      // On the 1st the row also counts toward today, so the daily reset comes first.
-      expect(body.error.resetAt).toBe(
-        now.getUTCDate() === 1 ? nextUtcMidnight(now) : nextUtcMonth(now),
-      );
+      expect(body.error.resetAt).toBe(nextUtcMonth(now));
     } finally {
       await client.query(
         `DELETE FROM messages WHERE user_id = $1 AND cost_usd = 5.00`,
